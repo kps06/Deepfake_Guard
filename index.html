@@ -1,0 +1,562 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DeepGuard AI — AI, Deepfake &amp; Real Media Detector</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+
+  <!-- Header -->
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a href="#top" class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="m9 12 2 2 4-4"/>
+          </svg>
+        </span>
+        <span>DeepGuard <span style="color:var(--accent)">AI</span></span>
+      </a>
+
+      <nav class="topbar-nav" aria-label="Navigation">
+        <a href="#detector" class="nav-link">Detector</a>
+        <a href="#how-it-works" class="nav-link">How It Detects</a>
+        <a href="#research" class="nav-link">Research</a>
+        <a href="#verify" class="nav-link">Verify Guide</a>
+        <a href="#limits" class="nav-link">Limitations</a>
+      </nav>
+
+      <div class="topbar-right">
+        <div class="model-status-pill" id="modelStatusPill" title="Dual Vision Transformer engine runs privately in your browser">
+          <span class="status-dot loading" id="modelStatusDot"></span>
+          <span id="modelStatusText">Initializing Engine…</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="app-main" id="top">
+    <div class="container">
+
+      <!-- Heading -->
+      <div class="app-heading" id="detector">
+        <div class="eyebrow">100% Local Browser Forensics • Zero Uploads</div>
+        <h1>AI, <span>Deepfake</span> &amp; Real Detector</h1>
+        <p>Upload any photo or video for an instant verdict — powered automatically by dual Vision Transformer neural models and pixel X-ray forensics.</p>
+      </div>
+
+      <!-- Upload Dropzone (no confusing dropdowns) -->
+      <section class="upload-card" aria-label="Upload media for detection">
+        <div class="dropzone" id="dropzone" role="button" tabindex="0">
+          <input type="file" id="fileInput" accept="image/*,video/*" class="sr-only" />
+          <div class="dropzone-icon">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+          </div>
+          <h2>Drop an image or video here, or click to upload</h2>
+          <p>Runs locally inside your browser — files never leave your device</p>
+          <div class="format-chips">
+            <span class="chip">JPG / JPEG</span>
+            <span class="chip">PNG</span>
+            <span class="chip">WebP</span>
+            <span class="chip">MP4</span>
+            <span class="chip">WebM</span>
+            <span class="chip">MOV</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Live Progress -->
+      <div class="progress-bar-box" id="progressBox" role="status" aria-live="polite">
+        <span class="mono" id="progressText" style="font-size:0.78rem;white-space:nowrap">Preparing…</span>
+        <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+        <span class="mono" id="progressPct" style="font-size:0.76rem;font-weight:600;min-width:38px;text-align:right">0%</span>
+      </div>
+
+      <!-- Error Banner -->
+      <div class="error-banner" id="errorBanner" role="alert">
+        <span id="errorText"></span>
+        <button type="button" class="btn" id="retryModelBtn">Retry</button>
+      </div>
+
+      <!-- Detection Results Workspace -->
+      <section class="results" id="resultsWorkspace" aria-label="Detection Verdict and Forensic Studio">
+
+        <!-- Direct Verdict Banner -->
+        <div class="verdict-card verdict-real" id="verdictCard">
+          <div class="verdict-left">
+            <div class="verdict-icon" id="verdictIcon" aria-hidden="true"></div>
+            <div>
+              <div class="verdict-eyebrow" id="verdictEyebrow">DIRECT VERDICT</div>
+              <div class="verdict-title-row">
+                <span class="verdict-label" id="verdictLabel">—</span>
+                <span class="verdict-confidence" id="verdictConfidence">—%</span>
+              </div>
+              <p class="verdict-summary" id="verdictSummary">—</p>
+              <div class="verdict-file" id="verdictFile">—</div>
+            </div>
+          </div>
+
+          <div class="prob-panel" aria-label="Probability breakdown">
+            <div class="prob-row">
+              <div class="prob-head"><span style="color:var(--real)">Real</span><span class="mono" id="probRealVal">0%</span></div>
+              <div class="prob-track"><div class="prob-fill real" id="probRealBar" style="width:0%"></div></div>
+            </div>
+            <div class="prob-row">
+              <div class="prob-head"><span style="color:var(--deepfake)">Deepfake / Manipulated</span><span class="mono" id="probDeepVal">0%</span></div>
+              <div class="prob-track"><div class="prob-fill deepfake" id="probDeepBar" style="width:0%"></div></div>
+            </div>
+            <div class="prob-row">
+              <div class="prob-head"><span style="color:var(--ai)">AI-Generated</span><span class="mono" id="probAIVal">0%</span></div>
+              <div class="prob-track"><div class="prob-fill ai" id="probAIBar" style="width:0%"></div></div>
+            </div>
+          </div>
+
+          <div class="verdict-footnote">
+            <span id="verdictEngineFoot">Engine: CommunityForensics v1.1 FP32 + SMOGY AI</span>
+            <span>All inference runs locally in your browser via WebAssembly.</span>
+          </div>
+        </div>
+
+        <!-- Action Strip -->
+        <div class="action-bar">
+          <div class="mono" id="fileDimsInfo" style="font-size:0.75rem;color:var(--text-muted)"></div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px">
+            <button type="button" class="btn" id="downloadXrayBtn">Download X-ray</button>
+            <button type="button" class="btn" id="exportCsvBtn" style="display:none">Export CSV</button>
+            <button type="button" class="btn" id="exportJsonBtn">Export Report</button>
+            <button type="button" class="btn" id="printBtn">Print / PDF</button>
+            <button type="button" class="btn btn-accent" id="newFileBtn">Analyze Another</button>
+          </div>
+        </div>
+
+        <!-- Studio Split: X-ray Viewer + Neural Breakdown & Pixel Signals -->
+        <div class="studio-grid">
+          <div class="viewport-card">
+            <div class="viewport-toolbar">
+              <div class="segmented" role="tablist">
+                <button type="button" class="seg-btn active" data-view-mode="split">Split Compare</button>
+                <button type="button" class="seg-btn" data-view-mode="original">Original</button>
+                <button type="button" class="seg-btn" data-view-mode="heat">X-ray Heatmap</button>
+                <button type="button" class="seg-btn" data-view-mode="raw">X-ray Raw</button>
+                <button type="button" class="seg-btn" data-view-mode="sbs">Side by Side</button>
+              </div>
+              <div class="toggle-pills">
+                <button type="button" class="toggle-pill active" data-overlay-toggle="faces">Face Boxes</button>
+                <button type="button" class="toggle-pill" data-overlay-toggle="grid">4×4 Grid</button>
+              </div>
+            </div>
+
+            <div class="viewport-stage">
+              <div id="stageContainer" style="width:100%;display:flex;justify-content:center;align-items:center;"></div>
+              <div class="legend-bar" id="legendBar">
+                <span>Low diff</span><span class="legend-gradient"></span><span>High diff</span>
+              </div>
+            </div>
+
+            <div class="viewport-controls">
+              <div style="display:flex;flex-wrap:wrap;gap:16px">
+                <div class="slider-group">
+                  <label for="elaQualitySlider">ELA Quality</label>
+                  <input type="range" id="elaQualitySlider" min="50" max="98" value="90" />
+                  <span class="slider-val" id="elaQualityVal">90%</span>
+                </div>
+                <div class="slider-group">
+                  <label for="elaGainSlider">Gain</label>
+                  <input type="range" id="elaGainSlider" min="5" max="35" value="18" />
+                  <span class="slider-val" id="elaGainVal">18×</span>
+                </div>
+              </div>
+              <span class="mono" style="font-size:0.7rem;color:var(--text-muted)">Drag split line to compare</span>
+            </div>
+          </div>
+
+          <div class="signals-stack">
+            <div class="reasons-card">
+              <h3>Neural Detection Breakdown</h3>
+              <ul class="reasons-list" id="neuralDetailsList"></ul>
+            </div>
+
+            <div class="reasons-card">
+              <h3 style="display:flex;justify-content:space-between;align-items:center">
+                <span>Pixel Forensics</span>
+                <span class="mono" style="font-size:0.65rem;color:var(--text-muted);font-weight:500">ELA &amp; Quality</span>
+              </h3>
+              <div class="signal-grid" style="margin-top:10px">
+                <div class="sig-card">
+                  <div class="sig-label">Sharpness (Laplacian)</div>
+                  <div class="sig-val" id="sigSharp">—</div>
+                  <div class="sig-sub" id="sigSharpSub">Edge focus</div>
+                </div>
+                <div class="sig-card">
+                  <div class="sig-label">8×8 JPEG Blocks</div>
+                  <div class="sig-val" id="sigBlocks">—</div>
+                  <div class="sig-sub" id="sigBlocksSub">Grid ratio</div>
+                </div>
+                <div class="sig-card">
+                  <div class="sig-label">ELA Zone Ratio</div>
+                  <div class="sig-val" id="sigEla">—</div>
+                  <div class="sig-sub" id="sigElaSub">Peak zone</div>
+                </div>
+                <div class="sig-card">
+                  <div class="sig-label">Metadata / EXIF</div>
+                  <div class="sig-val" id="sigMeta" style="font-size:0.9rem;word-break:break-word">—</div>
+                  <div class="sig-sub" id="sigMetaSub">Header scan</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Video Frame-by-Frame Breakdown -->
+        <div class="video-panel" id="videoPanel">
+          <div class="video-header">
+            <div>
+              <h3 style="font-size:1rem">Video Frame-by-Frame Verdicts</h3>
+              <div class="mono" id="videoSummary" style="font-size:0.74rem;color:var(--text-muted);margin-top:2px"></div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;font-size:0.8rem">
+              <label for="videoFrameCount" style="color:var(--text-secondary)">Sampled frames:</label>
+              <select id="videoFrameCount" style="background:var(--bg-subtle);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px 9px">
+                <option value="4">4 frames</option>
+                <option value="6" selected>6 frames</option>
+                <option value="8">8 frames</option>
+                <option value="12">12 frames</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="chart-box" id="videoChartBox"></div>
+          <div class="filmstrip" id="videoFilmstrip"></div>
+
+          <div class="table-wrap">
+            <table class="data-table" id="videoTable">
+              <thead>
+                <tr>
+                  <th data-sort="index">Frame</th>
+                  <th data-sort="timestamp">Time</th>
+                  <th data-sort="verdict">Verdict</th>
+                  <th data-sort="conf">Conf.</th>
+                  <th data-sort="real">Real %</th>
+                  <th data-sort="deepfake">Deepfake %</th>
+                  <th data-sort="ai">AI %</th>
+                  <th data-sort="sharpness">Sharpness</th>
+                </tr>
+              </thead>
+              <tbody id="videoTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+      </section>
+
+      <!-- ================= HOW IT DETECTS (FROM PAPER) ================= -->
+      <section class="info-section" id="how-it-works" aria-label="How DeepGuard AI Detects Deepfakes, AI, and Real Media">
+        <div class="section-head">
+          <div class="section-kicker">From "Deepfakes: Technology, Impact and Detection" (Sec. 2.4, 3 &amp; 4)</div>
+          <h2>How DeepGuard AI Detects Deepfakes, AI &amp; Real Media</h2>
+          <p>Based on research by <strong>Kavya Shrikant Waghmare &amp; Prutha Prashant Shejwal</strong> (Fr. Agnel Polytechnic, Vashi), DeepGuard AI combines neural networks with pixel-level clues and X-ray inspection — and reminds users to verify the original source.</p>
+        </div>
+
+        <!-- 3 Examples Grounded in the Paper -->
+        <div class="examples-grid">
+          <article class="example-card">
+            <div class="example-visual">
+              <canvas id="exRealCanvas" width="380" height="160"></canvas>
+              <span class="example-badge real">Paper Fig. 1 · REAL &amp; QUALITY</span>
+            </div>
+            <div class="example-body">
+              <h3>Genuine Photo &amp; Compression Effects</h3>
+              <p>In Section 4 (Figure 1), an unchanged real photo was blurred, compressed, and resized. Its face was never replaced, yet quality loss dramatically shifted the clues:</p>
+              <ul class="example-clues">
+                <li><span class="dot-c real"></span><span><strong>Original Photo:</strong> Sharpness <strong>860.6</strong>, Block ratio <strong>1.00</strong>, 1 face found.</span></li>
+                <li><span class="dot-c real"></span><span><strong>JPEG 50 → JPEG 10:</strong> Sharpness <strong>754.7 → 553.1</strong>; block ratio jumped to <strong>2.47</strong>.</span></li>
+                <li><span class="dot-c real"></span><span><strong>Resized → Blurred:</strong> Sharpness fell to <strong>113.9</strong> (resized) and <strong>10.9</strong> (blurred) — showing poor quality can trigger warnings on real photos.</span></li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="example-card">
+            <div class="example-visual">
+              <canvas id="exDeepfakeCanvas" width="380" height="160"></canvas>
+              <span class="example-badge deepfake">Paper Fig. 2 · DEEPFAKE / SPLICE</span>
+            </div>
+            <div class="example-body">
+              <h3>Face Swap &amp; X-ray Blending Boundary</h3>
+              <p>In Section 4 (Figure 2), pasting a mirrored head area created a compression mismatch — echoing <strong>Face X-ray [8]</strong> boundary detection:</p>
+              <ul class="example-clues">
+                <li><span class="dot-c deepfake"></span><span><strong>Error Level Analysis ("X-ray"):</strong> Re-saving the file makes the pasted head area glow brighter than the untouched background.</span></li>
+                <li><span class="dot-c deepfake"></span><span><strong>Visual Red Flags (Sec. 4.2):</strong> Look for blurred face edges, strange teeth or ears, mismatched lighting, and lip-sync drift.</span></li>
+                <li><span class="dot-c deepfake"></span><span><strong>Neural Check:</strong> CommunityForensics ViT flags facial manipulation seams.</span></li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="example-card">
+            <div class="example-visual">
+              <canvas id="exAICanvas" width="380" height="160"></canvas>
+              <span class="example-badge ai">Paper Sec. 2.1–2.4 · AI-GENERATED</span>
+            </div>
+            <div class="example-body">
+              <h3>GAN &amp; Diffusion Synthetic Media</h3>
+              <p><strong>GANs [1]</strong> and <strong>Latent Diffusion [2]</strong> generate entire faces or scenes. Modern fakes fix old errors like unusual blinking, so single clues aren't enough:</p>
+              <ul class="example-clues">
+                <li><span class="dot-c ai"></span><span><strong>Neural Detectors [5][7]:</strong> Models like MesoNet &amp; FaceForensics++ study facial details, though unseen generators lower accuracy (<em>Deepfake-Eval-2024</em> [6]).</span></li>
+                <li><span class="dot-c ai"></span><span><strong>Dual-ViT Engine:</strong> Pairs CommunityForensics (4,803 generators) with SMOGY AI to spot synthetic renders.</span></li>
+                <li><span class="dot-c ai"></span><span><strong>3-Step Habit (Sec. 4.2):</strong> Stop before sharing → Check who first posted it → Confirm via a known source or phone number.</span></li>
+              </ul>
+            </div>
+          </article>
+        </div>
+
+        <!-- 4-Step Methodology Pipeline (Sec. 3.1 & 3.2) -->
+        <div class="pipeline-grid">
+          <div class="pipe-card">
+            <span class="pipe-num">CHECK 01</span>
+            <h4>Local Upload &amp; 12-Frame Video</h4>
+            <p>Photos and videos (sampled up to <strong>12 frames</strong>) are processed locally on your device — never sent to an outside service (Sec. 3.1).</p>
+          </div>
+          <div class="pipe-card">
+            <span class="pipe-num">CHECK 02</span>
+            <h4>Sharpness &amp; JPEG Blocks</h4>
+            <p>Measures brightness change between nearby pixels for blur, and checks <strong>8×8 square block</strong> boundaries left by JPEG compression (Sec. 3.2).</p>
+          </div>
+          <div class="pipe-card">
+            <span class="pipe-num">CHECK 03</span>
+            <h4>Face Localization &amp; X-ray</h4>
+            <p>Locates front-facing faces (Haar cascade [9] / browser detector) and runs <strong>Error Level Analysis</strong> to reveal areas that react differently.</p>
+          </div>
+          <div class="pipe-card">
+            <span class="pipe-num">CHECK 04</span>
+            <h4>Neural Verdict + Human Check</h4>
+            <p>Combines Dual-ViT neural classification with clear clues so a person can verify the original source before trusting or forwarding (Sec. 3.1).</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- =========================== RESEARCH =========================== -->
+      <section class="info-section" id="research">
+        <div class="section-head">
+          <div class="section-kicker">Source Research Summary</div>
+          <h2>Deepfakes: Technology, Impact &amp; Detection</h2>
+          <p>Findings distilled from <strong>Kavya Shrikant Waghmare &amp; Prutha Prashant Shejwal</strong>, Fr. Agnel Polytechnic, Vashi — highlighting why file quality, compression, and human judgment matter.</p>
+        </div>
+
+        <div class="research-grid">
+          <div class="card card-pad">
+            <div class="chart-tabs">
+              <div>
+                <h3 style="font-size:1.02rem">How File Quality Alters Clues (Sec. 4)</h3>
+                <p style="font-size:0.78rem;color:var(--text-muted)">Face was unchanged in all 5 copies — hover bars for details.</p>
+              </div>
+              <div class="segmented">
+                <button type="button" class="seg-btn active" data-paper-tab="sharpness">Fig. 1 Sharpness</button>
+                <button type="button" class="seg-btn" data-paper-tab="blocks">Block Ratio</button>
+              </div>
+            </div>
+            <div class="chart-box" id="paperChartBox"></div>
+            <p id="paperChartNote" style="font-size:0.79rem;color:var(--text-secondary);margin-top:10px;"></p>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:14px">
+            <div class="info-card">
+              <div class="stat-highlight">$25M Fraud</div>
+              <h3>2024 Arup Video-Call Scam <span class="cite">[3]</span></h3>
+              <p>An employee transferred roughly $25 million after a video call with deepfake-impersonated colleagues — showing why money requests must always be confirmed on a known number.</p>
+            </div>
+            <div class="info-card">
+              <div class="stat-highlight">Feb 2026</div>
+              <h3>India AI Labeling Rules <span class="cite">[4]</span></h3>
+              <p>India's IT (Intermediary Guidelines and Digital Media Ethics Code) Amendment Rules require online platforms to label AI-generated content.</p>
+            </div>
+            <div class="info-card">
+              <div class="stat-highlight">Eval Drop</div>
+              <h3>Deepfake-Eval-2024 <span class="cite">[6]</span></h3>
+              <p>A 2025 benchmark using real 2024 examples found a sharp performance drop in free detectors when confronted with newer synthesis methods.</p>
+            </div>
+          </div>
+        </div>
+
+        <h3 style="font-size:1.08rem;margin-bottom:12px">How Deepfakes Are Made &amp; Four Common Forms</h3>
+        <div class="info-grid-4" style="margin-bottom:20px">
+          <div class="info-card">
+            <div class="info-card-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a7 7 0 0 0-7 7v3a7 7 0 0 0 14 0V9a7 7 0 0 0-7-7z"/><path d="M9 10h.01M15 10h.01M9.5 15a3.5 3.5 0 0 0 5 0"/></svg></div>
+            <h3>Face Swap</h3>
+            <p>Studies eyes, nose, mouth, expressions, and head poses to place one person's face onto another person's body matching lighting and movement.</p>
+          </div>
+          <div class="info-card">
+            <div class="info-card-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg></div>
+            <h3>Lip Syncing</h3>
+            <p>Rewrites mouth movements inside an existing video so a real person appears to speak new words they never uttered.</p>
+          </div>
+          <div class="info-card">
+            <div class="info-card-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg></div>
+            <h3>Voice Cloning</h3>
+            <p>Learns a speaker's vocal tone and cadence from short samples to synthesize convincing speech in the same voice.</p>
+          </div>
+          <div class="info-card">
+            <div class="info-card-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg></div>
+            <h3>Full Synthetic Media</h3>
+            <p>GANs <span class="cite">[1]</span> and Latent Diffusion models <span class="cite">[2]</span> generate entire realistic faces or scenes from short text prompts.</p>
+          </div>
+        </div>
+
+        <div class="info-grid-3">
+          <div class="info-card">
+            <h3>MesoNet &amp; FaceForensics++ <span class="cite">[5][7]</span></h3>
+            <p>Compact neural networks inspect microscopic facial details, though accuracy depends heavily on training data variety and weakens on unseen generators.</p>
+          </div>
+          <div class="info-card">
+            <h3>Face X-ray Boundaries <span class="cite">[8]</span></h3>
+            <p>Targets the blending boundary where two images meet — similar in intuition to checking compression discontinuities with Error Level Analysis.</p>
+          </div>
+          <div class="info-card">
+            <h3>The "Liar's Dividend"</h3>
+            <p>When fakes become common, dishonest actors can claim <em>genuine</em> recordings are fake. The goal isn't doubting everything — it's checking wisely.</p>
+          </div>
+        </div>
+
+        <div class="refs-box">
+          <button type="button" class="refs-toggle" id="refsToggle" aria-expanded="false">
+            <span>Academic References from the Paper (1–9)</span>
+            <span class="mono refs-arrow" style="font-size:0.78rem;color:var(--accent-bright)">Show all 9</span>
+          </button>
+          <div class="refs-list" id="refsList">
+            <ol>
+              <li>I. Goodfellow et al., "Generative Adversarial Nets," NeurIPS, 2014.</li>
+              <li>R. Rombach et al., "High-Resolution Image Synthesis with Latent Diffusion Models," CVPR, 2022.</li>
+              <li>K. Magramo, "British engineering giant Arup revealed as $25 million deepfake scam victim," CNN, May 2024.</li>
+              <li>MeitY, Government of India, IT (Intermediary Guidelines and Digital Media Ethics Code) Amendment Rules, 2026.</li>
+              <li>A. Rössler et al., "FaceForensics++: Learning to Detect Manipulated Facial Images," ICCV, 2019.</li>
+              <li>N. A. Chandra et al., "Deepfake-Eval-2024," arXiv:2503.02857, 2025.</li>
+              <li>D. Afchar et al., "MesoNet: a Compact Facial Video Forgery Detection Network," IEEE WIFS, 2018.</li>
+              <li>L. Li et al., "Face X-ray for More General Face Forgery Detection," CVPR, 2020.</li>
+              <li>P. Viola and M. Jones, "Rapid Object Detection using a Boosted Cascade of Simple Features," CVPR, 2001.</li>
+            </ol>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========================= VERIFY GUIDE ========================= -->
+      <section class="info-section" id="verify">
+        <div class="section-head">
+          <div class="section-kicker">Practical Protection (Sec. 4.2)</div>
+          <h2>Human Verification &amp; Incident Playbook</h2>
+          <p>Technology supports careful eyes — use this 3-step habit and incident log before sharing surprising media or acting on urgent requests.</p>
+        </div>
+
+        <div class="info-grid-2" style="margin-bottom:20px">
+          <div class="checklist-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+              <h3>The 3-Step Verification Habit</h3>
+              <button type="button" class="btn" id="resetChecklistBtn" style="padding:4px 10px;font-size:0.74rem">Reset</button>
+            </div>
+            <div class="checklist-progress">
+              <div class="progress-track"><div class="progress-fill" id="checklistProgressFill" style="width:0%"></div></div>
+              <span class="mono" id="checklistProgressText" style="font-size:0.74rem;color:var(--text-muted);white-space:nowrap">0/3 checks completed</span>
+            </div>
+
+            <label class="check-item">
+              <input type="checkbox" class="verify-check" />
+              <div>
+                <strong>1. Stop before sharing or acting</strong>
+                <span>Pause when a clip triggers fear, outrage, or an urgent request for money. Never share passwords or OTPs.</span>
+              </div>
+            </label>
+            <label class="check-item">
+              <input type="checkbox" class="verify-check" />
+              <div>
+                <strong>2. Check who first posted it</strong>
+                <span>Trace the media back to its earliest upload, official account, or press release instead of trusting a forward.</span>
+              </div>
+            </label>
+            <label class="check-item">
+              <input type="checkbox" class="verify-check" />
+              <div>
+                <strong>3. Compare &amp; confirm via a known number</strong>
+                <span>Cross-check trusted news outlets. If someone requests money on video or voice, call them back on a number you already know.</span>
+              </div>
+            </label>
+          </div>
+
+          <div class="checklist-card">
+            <h3 style="margin-bottom:6px">If You Find a Harmful Deepfake</h3>
+            <p style="font-size:0.81rem;color:var(--text-secondary);margin-bottom:12px">Do <strong>not</strong> forward it. Save the link, account name, date, and screenshots — then report it to the platform or cybercrime service.</p>
+            <div class="info-grid-2" style="gap:10px">
+              <div class="form-field">
+                <label for="evPlatform">Platform / App</label>
+                <input type="text" id="evPlatform" placeholder="e.g., Instagram, WhatsApp" />
+              </div>
+              <div class="form-field">
+                <label for="evAccount">Account / Sender</label>
+                <input type="text" id="evAccount" placeholder="@handle or phone" />
+              </div>
+            </div>
+            <div class="form-field">
+              <label for="evLink">Link / Source URL</label>
+              <input type="url" id="evLink" placeholder="https://…" />
+            </div>
+            <div class="form-field">
+              <label for="evNotes">Notes &amp; Saved Screenshots</label>
+              <textarea id="evNotes" rows="2" placeholder="Timestamp seen, screenshot filenames, context…"></textarea>
+            </div>
+            <button type="button" class="btn btn-accent" id="copyEvidenceBtn">Copy Evidence Log to Clipboard</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========================= LIMITATIONS ========================== -->
+      <section class="info-section" id="limits">
+        <div class="section-head">
+          <div class="section-kicker">Transparency &amp; Roadmap (Sec. 4.1 &amp; 5)</div>
+          <h2>What DeepGuard AI Does — and Cannot Guarantee</h2>
+          <p>Inspired by the paper's insistence on honest uncertainty: tools should explain their limits and encourage source verification.</p>
+        </div>
+
+        <div class="info-grid-2">
+          <div class="matrix-card does">
+            <h3>What This Tool Does</h3>
+            <ul class="matrix-list">
+              <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg><span>Runs Dual Vision Transformer models (CommunityForensics FP32 + SMOGY AI) locally in your browser with zero uploads.</span></li>
+              <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg><span>Computes Laplacian sharpness, 8×8 JPEG block ratios, and Error Level Analysis ("X-ray") views.</span></li>
+              <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg><span>Samples up to 12 frames across videos with interactive trend charts, filmstrip, and CSV/JSON exports.</span></li>
+            </ul>
+          </div>
+
+          <div class="matrix-card cannot">
+            <h3>What This Tool Cannot Guarantee</h3>
+            <ul class="matrix-list">
+              <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg><span>No detector is 100% infallible: heavy social-media compression or unseen AI generators can still cause errors.</span></li>
+              <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg><span>Does not yet analyze cloned audio/voice tracks — voice checking is part of the paper's future roadmap (Sec. 5).</span></li>
+              <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg><span>Always confirm high-stakes claims or money requests directly with a trusted source or known phone number.</span></li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span><strong style="color:var(--text)">DeepGuard AI</strong> — Private Browser Deepfake &amp; AI Media Forensics</span>
+      <span class="mono">CommunityForensics v1.1 FP32 · SMOGY AI · ELA X-ray</span>
+    </div>
+  </footer>
+
+  <div class="chart-tooltip" id="chartTooltip" role="tooltip"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="js/forensics.js"></script>
+  <script src="js/ai-engine.js"></script>
+  <script src="js/charts.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
