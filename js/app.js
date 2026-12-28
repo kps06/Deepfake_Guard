@@ -528,7 +528,12 @@
       );
       const pR = Math.round((1 - combinedFake) * 100);
       const totalFakePct = 100 - pR;
-      const deepShare = (sumD + sumA) > 0 ? sumD / (sumD + sumA) : 0.5;
+      // If faces are present and temporal face/landmark anomalies triggered, favor DEEPFAKE
+      const hasAnyFace = frames.some((f) => f.metrics && f.metrics.faces && f.metrics.faces.count > 0);
+      let deepShare = (sumD + sumA) > 0 ? sumD / (sumD + sumA) : 0.5;
+      if (hasAnyFace && temporal && (temporal.eyeAsymSwing >= 12 || temporal.geomVariance >= 0.08 || temporal.microFaceFlip > 0)) {
+        deepShare = Math.max(deepShare, 0.68);
+      }
       const pD = Math.round(totalFakePct * deepShare);
       const pA = Math.max(0, totalFakePct - pD);
 
