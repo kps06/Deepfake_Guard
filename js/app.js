@@ -401,6 +401,9 @@
     try {
       setProgress(0.05, 'Decoding image locally…');
       const img = await F.loadImageFromURL(url);
+      if (typeof img.decode === 'function') {
+        try { await img.decode(); } catch (_) { /* ignore decode fallback */ }
+      }
       const work = F.createWorkingCanvas(img, img.naturalWidth, img.naturalHeight, 960);
       state.sourceCanvas = work.canvas;
       state.activeCanvas = work.canvas;
