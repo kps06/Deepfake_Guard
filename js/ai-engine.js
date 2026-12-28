@@ -358,15 +358,25 @@
       }
     }
 
-    // Specialist-Max + Weighted Ensemble across active FP32 models
-    const scores = [cfFake];
-    if (smAI !== null) scores.push(smAI);
-    if (df2Fake !== null) scores.push(df2Fake);
+    // Weighted Consensus Fusion (prevents 1 model's false-positive from overriding 2 models saying REAL):
+    // Weights: CommunityForensics (0.45, lowest FP) + SMOGY (0.35) + DeepFake-v2 (0.20)
+    let wSum = 0.45;
+    let fakeWeighted = 0.45 * cfFake;
+    if (smAI !== null) { wSum += 0.35; fakeWeighted += 0.35 * smAI; }
+    if (df2Fake !== null) { wSum += 0.20; fakeWeighted += 0.20 * df2Fake; }
 
-    let fakeProb = scores.reduce((a, b) => a + b, 0) / scores.length;
-    const maxSpecialist = Math.max(...scores);
-    if (maxSpecialist >= 0.58) {
-      fakeProb = Math.max(fakeProb, maxSpecialist * 0.94);
+    let fakeProb = fakeWeighted / wSum;
+
+    // Only boost when at least 2 models agree (>= 0.50), or 1 model is >= 0.88 and average isn't strongly Real
+    const activeScores = [cfFake];
+    if (smAI !== null) activeScores.push(smAI);
+    if (df2Fake !== null) activeScores.push(df2Fake);
+    const agreeingFake = activeScores.filter((s) => s >= 0.50).length;
+    const maxScore = Math.max(...activeScores);
+    if (agreeingFake >= 2) {
+      fakeProb = Math.max(fakeProb, 0.55);
+    } else if (maxScore >= 0.88 && fakeProb >= 0.40) {
+      fakeProb = Math.max(fakeProb, maxScore * 0.78);
     }
 
     const realPct = Math.round((1 - fakeProb) * 100);
@@ -419,7 +429,7 @@
 
     return {
       key, label, confidence, summary, probs,
-      engine: `${scores.length}-Model FP32 Ensemble (783 MB)`,
+      engine: `${activeScores.length}-Model FP32 Ensemble (783 MB)`,
       isNeural: true,
       details,
     };
