@@ -414,7 +414,7 @@
       const ready = await warmupModel();
       if (!ready) return;
 
-      setProgress(0.84, 'Running Multi-Scale Local AI & ELA X-ray…');
+      setProgress(0.84, 'Running CommunityForensics v1.1 & ELA X-ray…');
       const forensics = await F.analyzeCanvas(work.canvas, { elaQuality: state.elaQuality, elaGain: state.elaGain }, meta);
       state.activeForensics = forensics;
       const verdict = await AI.classifyCanvas(img, MODEL_MODE, (p) => setProgress(p.pct, p.text), forensics);
@@ -443,6 +443,10 @@
 
     const ready = await warmupModel();
     if (!ready) { state.busy = false; return; }
+    if (AI.ensureVideoAidModel) {
+      setProgress(0.08, 'Preparing 3-Model Video Ensemble…');
+      await AI.ensureVideoAidModel((p) => setProgress(p.pct, p.text));
+    }
 
     const url = URL.createObjectURL(file);
     const video = document.createElement('video');
