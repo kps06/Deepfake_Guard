@@ -474,8 +474,10 @@
         });
 
         const work = F.createWorkingCanvas(video, video.videoWidth, video.videoHeight, 768);
-        const verdict = await AI.classifyCanvas(work.canvas, MODEL_MODE);
         const forensics = await F.analyzeCanvas(work.canvas, { elaQuality: state.elaQuality, elaGain: state.elaGain }, meta);
+        forensics.isVideoFrame = true;
+        // Pass forensics (with BlazeFace boxes!) so every face in the video frame is inspected
+        const verdict = await AI.classifyCanvas(work.canvas, MODEL_MODE, null, forensics);
         forensics.verdict = verdict;
 
         const thumb = document.createElement('canvas');
@@ -485,23 +487,38 @@
         frames.push({ index: i + 1, timestamp: Number(t.toFixed(2)), canvas: work.canvas, thumbUrl: thumb.toDataURL('image/jpeg', 0.72), metrics: forensics, verdict });
       }
 
-      let sumR = 0, sumD = 0, sumA = 0;
+      // Peak-aware video aggregation (prevents clean background frames from hiding deepfake frames)
       const counts = { real: 0, deepfake: 0, ai: 0 };
-      frames.forEach((f) => {
+      frames.forEach((f) => { counts[f.verdict.key]++; });
+
+      const ranked = frames.slice().sort((a, b) => (b.verdict.probs.deepfake + b.verdict.probs.ai) - (a.verdict.probs.deepfake + a.verdict.probs.ai));
+      const topK = ranked.slice(0, Math.max(1, Math.ceil(frames.length / 2)));
+
+      let sumR = 0, sumD = 0, sumA = 0;
+      topK.forEach((f) => {
         sumR += f.verdict.probs.real;
         sumD += f.verdict.probs.deepfake;
         sumA += f.verdict.probs.ai;
-        counts[f.verdict.key]++;
       });
-      const n = frames.length;
-      const pR = Math.round(sumR / n);
-      const pD = Math.round(sumD / n);
+      const kLen = topK.length;
+      const pR = Math.round(sumR / kLen);
+      const pD = Math.round(sumD / kLen);
       const pA = Math.max(0, 100 - pR - pD);
+      const n = frames.length;
 
       let key = 'real', label = 'REAL', confidence = pR;
-      const summary = `Averaged across ${n} frames: ${counts.real} Real, ${counts.deepfake} Deepfake, ${counts.ai} AI-Generated.`;
-      if (pD >= pR && pD >= pA) { key = 'deepfake'; label = 'DEEPFAKE'; confidence = pD; }
-      else if (pA >= pR && pA >= pD) { key = 'ai'; label = 'AI-GENERATED'; confidence = pA; }
+      let summary = `Across ${n} sampled frames, ${counts.real} scored Real with consistent facial & pixel signatures.`;
+
+      const fakeFrames = counts.deepfake + counts.ai;
+      if (fakeFrames >= Math.max(2, Math.ceil(n * 0.3)) || (pD + pA) >= 46) {
+        if (counts.deepfake >= counts.ai && pD >= pA) {
+          key = 'deepfake'; label = 'DEEPFAKE'; confidence = Math.max(pD, pD + pA);
+          summary = `Flagged ${fakeFrames} of ${n} frames (${topK.length} peak frames avg ${pD + pA}% synthetic/manipulated) — consistent with a deepfake video.`;
+        } else {
+          key = 'ai'; label = 'AI-GENERATED'; confidence = Math.max(pA, pD + pA);
+          summary = `Flagged ${fakeFrames} of ${n} frames (${topK.length} peak frames avg ${pD + pA}% synthetic) — consistent with an AI-generated video.`;
+        }
+      }
 
       const overallVerdict = {
         key, label, confidence, summary, probs: { real: pR, deepfake: pD, ai: pA },
