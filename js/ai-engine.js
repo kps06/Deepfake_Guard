@@ -1,18 +1,11 @@
 /* =====================================================================
-   DeepGuard AI — 100% Local Multi-Scale TTA + Forensic Fusion Engine
-   Runs locally in browser WASM (zero uploads, zero API keys):
-
-   1. CommunityForensics v1.1 FP32 (87.4 MB, CVPR 2025, 2.7M samples)
-      - Multi-Scale Inference:
-        * Center crop (384x384)
-        * Horizontal-Flip TTA (Test-Time Augmentation) for +accuracy
-        * Tight Face Crop (1.25x) + Face-Boundary Crop (1.65x) on up to
-          2 BlazeFace detections (catches swapped faces & seam artifacts)
-        * Upper-Portrait Crop on vertical 9:16 mobile images/videos
-   2. AI-Image-Detect-Distilled FP32 (58.4 MB, Midjourney/SD/DALL-E)
-   3. Local Pixel Forensic Fusion:
-      - Blends neural probabilities with real ELA splice ratio,
-        Face-vs-Background sharpness/noise mismatch, and AI smoothness.
+   DeepGuard AI — Dedicated Image & Video Neural Models (100% Local)
+   - IMAGES: Uses ONLY CommunityForensics v1.1 FP32 (87.4 MB, CVPR 2025)
+     with exact CLIP preprocessing + BlazeFace face-region crop.
+   - VIDEOS: Uses the full Video Ensemble:
+       1. CommunityForensics v1.1 FP32 (face-swap / manipulation)
+       2. AI-Image-Detect-Distilled FP32 (lazy-loaded on video upload)
+       3. Temporal 3D Face-Landmark Model (in js/video-engine.js)
    ===================================================================== */
 
 (function (global) {
@@ -33,16 +26,17 @@
 
   const MODELS = {
     cf_smogy: {
-      name: 'Local Dual-FP32 + Multi-Scale TTA + Forensics',
-      shortName: 'Local AI Ready',
-      sizeLabel: '145 MB cached',
+      name: 'CommunityForensics v1.1 FP32 (Image) · 3-Model Video Ensemble',
+      shortName: 'Neural Engine Ready',
+      sizeLabel: '87.4 MB',
     },
   };
 
   let ortLib = null;
   let cfSession = null;
   let aidSession = null;
-  let loadPromise = null;
+  let cfLoadPromise = null;
+  let aidLoadPromise = null;
 
   function loadScriptOnce(src) {
     return new Promise((resolve, reject) => {
@@ -138,43 +132,54 @@
     return buf;
   }
 
+  /** Load primary CommunityForensics v1.1 FP32 model (fast, ~87 MB). */
   async function loadModel(_mode, onProgress) {
-    if (cfSession && aidSession) return true;
-    if (loadPromise) return loadPromise;
+    if (cfSession) return true;
+    if (cfLoadPromise) return cfLoadPromise;
 
-    loadPromise = (async () => {
+    cfLoadPromise = (async () => {
       try {
-        if (onProgress) onProgress({ phase: 'init', pct: 0.04, text: 'Initializing Local AI runtime…' });
+        if (onProgress) onProgress({ phase: 'init', pct: 0.05, text: 'Initializing neural engine…' });
         const ort = await ensureOrt();
-
-        if (!cfSession) {
-          const cfBuf = await getCachedOrFetch(LOCAL_CF_URL, HF_CF_URL, '[1/2] CommunityForensics FP32', 87442080, 0.05, 0.45, onProgress);
-          if (onProgress) onProgress({ phase: 'init', pct: 0.52, text: 'Starting CommunityForensics session…' });
-          cfSession = await ort.InferenceSession.create(cfBuf, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
-        }
-
-        if (!aidSession) {
-          const aidBuf = await getCachedOrFetch(null, HF_AID_URL, '[2/2] AI-Detect Distilled FP32', 58400000, 0.54, 0.40, onProgress);
-          if (onProgress) onProgress({ phase: 'init', pct: 0.96, text: 'Starting AI-Detect session…' });
-          aidSession = await ort.InferenceSession.create(aidBuf, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
-        }
-
-        if (onProgress) onProgress({ phase: 'ready', pct: 1, text: 'Local AI Ready' });
+        const cfBuf = await getCachedOrFetch(LOCAL_CF_URL, HF_CF_URL, 'CommunityForensics FP32', 87442080, 0.08, 0.82, onProgress);
+        if (onProgress) onProgress({ phase: 'init', pct: 0.94, text: 'Starting neural session…' });
+        cfSession = await ort.InferenceSession.create(cfBuf, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
+        if (onProgress) onProgress({ phase: 'ready', pct: 1, text: 'Neural Engine Ready' });
         return true;
       } catch (err) {
-        loadPromise = null;
+        cfLoadPromise = null;
         throw err;
       }
     })();
 
-    return loadPromise;
+    return cfLoadPromise;
+  }
+
+  /** Lazy-load secondary AI-Detect Distilled FP32 model specifically for videos. */
+  async function ensureVideoAidModel(onProgress) {
+    if (aidSession) return aidSession;
+    if (aidLoadPromise) return aidLoadPromise;
+
+    aidLoadPromise = (async () => {
+      try {
+        const ort = await ensureOrt();
+        const aidBuf = await getCachedOrFetch(null, HF_AID_URL, 'Video AI-Detect FP32', 58400000, 0.05, 0.85, onProgress);
+        aidSession = await ort.InferenceSession.create(aidBuf, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
+        return aidSession;
+      } catch (err) {
+        aidLoadPromise = null;
+        throw err;
+      }
+    })();
+
+    return aidLoadPromise;
   }
 
   function isLoaded() {
-    return Boolean(cfSession && aidSession);
+    return Boolean(cfSession);
   }
 
-  function buildCropTensor(source, mode, box, cropSize, mean, std, flipH, boxScale) {
+  function buildCropTensor(source, mode, box, cropSize, mean, std, boxScale) {
     const sw = source.naturalWidth || source.videoWidth || source.width;
     const sh = source.naturalHeight || source.videoHeight || source.height;
 
@@ -184,11 +189,6 @@
     const ctx = out.getContext('2d', { willReadFrequently: true });
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-
-    if (flipH) {
-      ctx.translate(cropSize, 0);
-      ctx.scale(-1, 1);
-    }
 
     if (mode === 'box' && box) {
       const mult = boxScale || 1.4;
@@ -269,60 +269,101 @@
   }
 
   /**
-   * Compute a bounded forensic suspicion boost [0 .. +0.18] from real pixel cues
-   * (Face-vs-Background mismatch, ELA splice anomaly, and AI over-smoothness)
-   * to help catch compressed deepfake/AI videos that soften ViT logits.
+   * IMAGE CLASSIFICATION: Clean CommunityForensics v1.1 FP32 only (the exact
+   * model that gave accurate image predictions), with BlazeFace face-crop.
    */
-  function computeForensicSignal(forensicsHint) {
-    if (!forensicsHint) return { boost: 0, deepfakeBias: 0, notes: [] };
-    let boost = 0;
-    let deepfakeBias = 0;
-    const notes = [];
-
-    const elaR = forensicsHint.ela ? forensicsHint.ela.anomalyRatio : 1;
-    if (elaR >= 2.2) {
-      boost += 0.10;
-      deepfakeBias += 0.25;
-      notes.push(`ELA zone anomaly (${elaR}×)`);
-    }
-
-    const fc = forensicsHint.faceConsistency;
-    if (fc && fc.available && fc.mismatchScore >= 0.55) {
-      boost += 0.10;
-      deepfakeBias += 0.30;
-      notes.push(`Face-vs-background texture mismatch (${fc.mismatchScore})`);
-    }
-
-    const noise = forensicsHint.noise;
-    const color = forensicsHint.color;
-    if (noise && noise.meanNoise < 1.35 && noise.smoothPct >= 56) {
-      boost += 0.08;
-      deepfakeBias -= 0.15;
-      notes.push(`Low sensor grain (${noise.meanNoise}, ${noise.smoothPct}% flat)`);
-    }
-    if (color && color.meanSaturation >= 0.42 && noise && noise.smoothPct >= 48) {
-      boost += 0.05;
-      deepfakeBias -= 0.10;
-    }
-
-    return { boost: Math.min(0.18, boost), deepfakeBias, notes };
-  }
-
-  async function classifyCanvas(source, _mode, onProgress, forensicsHint) {
-    await loadModel(_mode, onProgress);
+  async function classifyImage(source, onProgress, forensicsHint) {
+    await loadModel(null, onProgress);
     const ort = await ensureOrt();
 
     const sw = source.naturalWidth || source.videoWidth || source.width;
     const sh = source.naturalHeight || source.videoHeight || source.height;
 
-    // 1. CommunityForensics FP32 with Horizontal-Flip TTA on center crop
-    const cfOrig = await runCF(ort, buildCropTensor(source, 'center', null, 384, CLIP_MEAN, CLIP_STD, false));
-    const cfFlip = await runCF(ort, buildCropTensor(source, 'center', null, 384, CLIP_MEAN, CLIP_STD, true));
-    let cfLogit = (cfOrig.logit + cfFlip.logit) * 0.5;
-    let cfFake = sigmoid(cfLogit);
-    let cropUsed = 'center+TTA';
+    const centerRes = await runCF(ort, buildCropTensor(source, 'center', null, 384, CLIP_MEAN, CLIP_STD));
+    let bestFakeProb = centerRes.fakeProb;
+    let bestLogit = centerRes.logit;
+    let cropUsed = 'center';
 
-    // 2. Multi-Scale BlazeFace Face Crops (1.25x tight face + 1.65x jawline/blend boundary)
+    const faceBoxes = (forensicsHint && forensicsHint.faces && forensicsHint.faces.boxes) ? forensicsHint.faces.boxes : [];
+    if (faceBoxes.length > 0 && forensicsHint.width && forensicsHint.height) {
+      const sx = sw / forensicsHint.width;
+      const sy = sh / forensicsHint.height;
+      const b = faceBoxes[0];
+      const scaledBox = { x: b.x * sx, y: b.y * sy, width: b.width * sx, height: b.height * sy };
+      const faceRes = await runCF(ort, buildCropTensor(source, 'box', scaledBox, 384, CLIP_MEAN, CLIP_STD, 1.4));
+      if (faceRes.fakeProb > bestFakeProb) {
+        bestFakeProb = faceRes.fakeProb;
+        bestLogit = faceRes.logit;
+        cropUsed = 'face-region';
+      }
+    } else if (sh > sw * 1.15) {
+      const upperRes = await runCF(ort, buildCropTensor(source, 'upper', null, 384, CLIP_MEAN, CLIP_STD));
+      if (upperRes.fakeProb > bestFakeProb) {
+        bestFakeProb = upperRes.fakeProb;
+        bestLogit = upperRes.logit;
+        cropUsed = 'upper-portrait';
+      }
+    }
+
+    const fakeProb = bestFakeProb;
+    const realProb = 1 - fakeProb;
+    const realPct = Math.round(realProb * 100);
+    const fakePct = 100 - realPct;
+
+    let aiShare = 0.45;
+    if (forensicsHint) {
+      const hasFaces = faceBoxes.length > 0;
+      const highEla = forensicsHint.ela && forensicsHint.ela.anomalyRatio >= 2.0;
+      aiShare = (hasFaces || highEla) ? 0.22 : 0.78;
+    }
+
+    const aiPct = Math.round(fakePct * aiShare);
+    const deepPct = fakePct - aiPct;
+    const probs = { real: realPct, deepfake: deepPct, ai: aiPct };
+
+    let key = 'real', label = 'REAL', confidence = realPct;
+    let summary = `CommunityForensics v1.1 classifies this image as authentic Real (${realPct}% Real).`;
+
+    if (fakeProb >= 0.50) {
+      if (deepPct >= aiPct) {
+        key = 'deepfake'; label = 'DEEPFAKE'; confidence = fakePct;
+        summary = `CommunityForensics v1.1 flagged manipulation (${fakePct}% fake on ${cropUsed}) consistent with a deepfake.`;
+      } else {
+        key = 'ai'; label = 'AI-GENERATED'; confidence = fakePct;
+        summary = `CommunityForensics v1.1 flagged synthetic generation (${fakePct}% fake on ${cropUsed}) consistent with AI-generated media.`;
+      }
+    }
+
+    return {
+      key, label, confidence, summary, probs,
+      engine: 'CommunityForensics v1.1 (FP32)',
+      isNeural: true,
+      details: [{
+        model: `CommunityForensics v1.1 (${cropUsed})`,
+        probs,
+        note: `2.7M-sample CVPR 2025 ViT · logit ${bestLogit.toFixed(2)} · Real ${(realProb * 100).toFixed(1)}% / Synthetic ${(fakeProb * 100).toFixed(1)}%`,
+      }],
+    };
+  }
+
+  /**
+   * VIDEO FRAME CLASSIFICATION: Full Multi-Model Video Pipeline
+   * Combines CommunityForensics FP32 (multi-face 1.25x & 1.65x crops) +
+   * AI-Detect Distilled FP32 (Diffusion/GAN specialist).
+   */
+  async function classifyVideoFrame(source, onProgress, forensicsHint) {
+    await loadModel(null, onProgress);
+    await ensureVideoAidModel(onProgress);
+    const ort = await ensureOrt();
+
+    const sw = source.naturalWidth || source.videoWidth || source.width;
+    const sh = source.naturalHeight || source.videoHeight || source.height;
+
+    const cfCenter = await runCF(ort, buildCropTensor(source, 'center', null, 384, CLIP_MEAN, CLIP_STD));
+    let cfFake = cfCenter.fakeProb;
+    let cfLogit = cfCenter.logit;
+    let cropUsed = 'center';
+
     const faceBoxes = (forensicsHint && forensicsHint.faces && forensicsHint.faces.boxes) ? forensicsHint.faces.boxes : [];
     if (faceBoxes.length > 0 && forensicsHint.width && forensicsHint.height) {
       const sx = sw / forensicsHint.width;
@@ -332,7 +373,7 @@
         const b = faceBoxes[i];
         const scaledBox = { x: b.x * sx, y: b.y * sy, width: b.width * sx, height: b.height * sy };
         for (const mult of [1.25, 1.65]) {
-          const faceRes = await runCF(ort, buildCropTensor(source, 'box', scaledBox, 384, CLIP_MEAN, CLIP_STD, false, mult));
+          const faceRes = await runCF(ort, buildCropTensor(source, 'box', scaledBox, 384, CLIP_MEAN, CLIP_STD, mult));
           if (faceRes.fakeProb > cfFake) {
             cfFake = faceRes.fakeProb;
             cfLogit = faceRes.logit;
@@ -341,7 +382,7 @@
         }
       }
     } else if (sh > sw * 1.15) {
-      const upperRes = await runCF(ort, buildCropTensor(source, 'upper', null, 384, CLIP_MEAN, CLIP_STD, false));
+      const upperRes = await runCF(ort, buildCropTensor(source, 'upper', null, 384, CLIP_MEAN, CLIP_STD));
       if (upperRes.fakeProb > cfFake) {
         cfFake = upperRes.fakeProb;
         cfLogit = upperRes.logit;
@@ -349,82 +390,49 @@
       }
     }
 
-    // 3. AI-Detect Distilled FP32 (Center + Flip TTA + Upper if portrait)
-    const aidOrig = await runAID(ort, buildCropTensor(source, 'center', null, 224, [0.5, 0.5, 0.5], [0.5, 0.5, 0.5], false));
-    const aidFlip = await runAID(ort, buildCropTensor(source, 'center', null, 224, [0.5, 0.5, 0.5], [0.5, 0.5, 0.5], true));
-    let aidFake = (aidOrig.fakeProb + aidFlip.fakeProb) * 0.5;
+    const aidCenter = await runAID(ort, buildCropTensor(source, 'center', null, 224, [0.5, 0.5, 0.5], [0.5, 0.5, 0.5]));
+    let aidFake = aidCenter.fakeProb;
     if (sh > sw * 1.15) {
-      const aidUpper = await runAID(ort, buildCropTensor(source, 'upper', null, 224, [0.5, 0.5, 0.5], [0.5, 0.5, 0.5], false));
+      const aidUpper = await runAID(ort, buildCropTensor(source, 'upper', null, 224, [0.5, 0.5, 0.5], [0.5, 0.5, 0.5]));
       if (aidUpper.fakeProb > aidFake) aidFake = aidUpper.fakeProb;
     }
 
-    // 4. Fuse Dual-FP32 Neural Scores + Local Pixel Forensic Signals
-    const sig = computeForensicSignal(forensicsHint);
-    let neuralFake = 0.55 * cfFake + 0.45 * aidFake;
-    if (cfFake >= 0.65 || aidFake >= 0.65) {
-      neuralFake = Math.max(neuralFake, Math.max(cfFake, aidFake) * 0.92);
+    let fakeProb = 0.5 * cfFake + 0.5 * aidFake;
+    if (cfFake >= 0.62 || aidFake >= 0.62) {
+      fakeProb = Math.max(fakeProb, Math.max(cfFake, aidFake) * 0.92);
     }
-    const fakeProb = Math.min(0.99, neuralFake + sig.boost * (neuralFake >= 0.25 ? 1 : 0.4));
 
-    const realProb = Math.max(0, 1 - fakeProb);
-    const realPct = Math.round(realProb * 100);
+    const realPct = Math.round((1 - fakeProb) * 100);
     const fakePct = 100 - realPct;
-
-    let aiShare = 0.5;
-    const hasFaces = faceBoxes.length > 0;
-    const highEla = forensicsHint && forensicsHint.ela && forensicsHint.ela.anomalyRatio >= 2.0;
-    if (aidFake > cfFake + 0.15 && !highEla) aiShare = 0.78;
-    else if (hasFaces || highEla) aiShare = 0.28;
-    else aiShare = 0.74;
-    aiShare = Math.max(0.1, Math.min(0.9, aiShare - sig.deepfakeBias));
-
+    const aiShare = aidFake >= cfFake ? 0.72 : 0.30;
     const aiPct = Math.round(fakePct * aiShare);
     const deepPct = fakePct - aiPct;
     const probs = { real: realPct, deepfake: deepPct, ai: aiPct };
 
-    const isVideoFrame = Boolean(forensicsHint && forensicsHint.isVideoFrame);
-    const threshold = isVideoFrame ? 0.44 : 0.50;
-
     let key = 'real', label = 'REAL', confidence = realPct;
-    let summary = `Local Multi-Scale Dual-FP32 classifies this media as authentic Real (${realPct}% Real).`;
-
-    if (fakeProb >= threshold) {
-      if (deepPct >= aiPct) {
-        key = 'deepfake'; label = 'DEEPFAKE'; confidence = fakePct;
-        summary = `Detected manipulation (${fakePct}% fake on ${cropUsed}) consistent with a face-swap or edited deepfake.`;
-      } else {
-        key = 'ai'; label = 'AI-GENERATED'; confidence = fakePct;
-        summary = `Detected synthetic generation (${fakePct}% synthetic) consistent with AI-generated media.`;
-      }
-    }
-
-    const details = [
-      {
-        model: `CommunityForensics v1.1 (${cropUsed})`,
-        probs: { real: Math.round((1 - cfFake) * 100), deepfake: Math.round(cfFake * 100), ai: 0 },
-        note: `Multi-scale TTA · logit ${cfLogit.toFixed(2)} · Real ${((1 - cfFake) * 100).toFixed(1)}% / Fake ${(cfFake * 100).toFixed(1)}%`,
-      },
-      {
-        model: 'AI-Detect Distilled FP32 (TTA)',
-        probs: { real: Math.round((1 - aidFake) * 100), deepfake: 0, ai: Math.round(aidFake * 100) },
-        note: `Diffusion/GAN specialist · Real ${((1 - aidFake) * 100).toFixed(1)}% / Synthetic ${(aidFake * 100).toFixed(1)}%`,
-      },
-    ];
-    if (sig.notes.length) {
-      details.push({
-        model: 'Pixel Forensic Fusion',
-        probs,
-        note: `${sig.notes.join(' · ')} (+${Math.round(sig.boost * 100)}% sensitivity)`,
-      });
+    if (fakeProb >= 0.44) {
+      if (deepPct >= aiPct) { key = 'deepfake'; label = 'DEEPFAKE'; confidence = fakePct; }
+      else { key = 'ai'; label = 'AI-GENERATED'; confidence = fakePct; }
     }
 
     return {
-      key, label, confidence, summary, probs,
-      engine: 'Local Dual-FP32 + Multi-Scale TTA + Forensics',
+      key, label, confidence, summary: '', probs,
+      engine: 'Video Ensemble (CF-v1.1 + AI-Detect + Temporal)',
       isNeural: true,
-      details,
+      details: [{
+        model: `CF-v1.1 (${cropUsed}) + AI-Detect`,
+        probs,
+        note: `CF logit ${cfLogit.toFixed(2)} (${(cfFake * 100).toFixed(0)}%) · AI-Detect ${(aidFake * 100).toFixed(0)}%`,
+      }],
     };
   }
 
-  DeepGuard.ai = { MODELS, loadModel, isLoaded, classifyCanvas };
+  async function classifyCanvas(source, _mode, onProgress, forensicsHint) {
+    if (forensicsHint && forensicsHint.isVideoFrame) {
+      return classifyVideoFrame(source, onProgress, forensicsHint);
+    }
+    return classifyImage(source, onProgress, forensicsHint);
+  }
+
+  DeepGuard.ai = { MODELS, loadModel, ensureVideoAidModel, isLoaded, classifyCanvas };
 })(window);
