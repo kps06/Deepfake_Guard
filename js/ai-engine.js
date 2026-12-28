@@ -242,22 +242,24 @@
     let bestLogit = centerRes.logit;
     let cropUsed = 'center';
 
-    // 2. Face-targeted crop (catches face-swap deepfakes even when face is small or near top on mobile!)
-    const hasFaceBox = forensicsHint && forensicsHint.faces && forensicsHint.faces.boxes && forensicsHint.faces.boxes.length > 0;
-    if (hasFaceBox && forensicsHint.width && forensicsHint.height) {
-      const b = forensicsHint.faces.boxes[0];
-      // Scale box coordinates from analysis canvas to full source image
+    // 2. Face-targeted crops (check up to 2 detected faces so multi-person deepfakes are caught!)
+    const faceBoxes = (forensicsHint && forensicsHint.faces && forensicsHint.faces.boxes) ? forensicsHint.faces.boxes : [];
+    if (faceBoxes.length > 0 && forensicsHint.width && forensicsHint.height) {
       const sx = sw / forensicsHint.width;
       const sy = sh / forensicsHint.height;
-      const scaledBox = { x: b.x * sx, y: b.y * sy, width: b.width * sx, height: b.height * sy };
-      const faceRes = await runSingleCrop(ort, buildCropTensor(source, 'box', scaledBox));
-      if (faceRes.fakeProb > bestFakeProb) {
-        bestFakeProb = faceRes.fakeProb;
-        bestLogit = faceRes.logit;
-        cropUsed = 'face-region';
+      const maxFaces = Math.min(2, faceBoxes.length);
+      for (let i = 0; i < maxFaces; i++) {
+        const b = faceBoxes[i];
+        const scaledBox = { x: b.x * sx, y: b.y * sy, width: b.width * sx, height: b.height * sy };
+        const faceRes = await runSingleCrop(ort, buildCropTensor(source, 'box', scaledBox));
+        if (faceRes.fakeProb > bestFakeProb) {
+          bestFakeProb = faceRes.fakeProb;
+          bestLogit = faceRes.logit;
+          cropUsed = `face-${i + 1}`;
+        }
       }
     } else if (sh > sw * 1.15) {
-      // 3. Vertical phone photo / screenshot with no face box: also check upper-portrait crop
+      // 3. Vertical phone photo / video with no face box: check upper-portrait crop too
       const upperRes = await runSingleCrop(ort, buildCropTensor(source, 'upper'));
       if (upperRes.fakeProb > bestFakeProb) {
         bestFakeProb = upperRes.fakeProb;
@@ -283,10 +285,14 @@
     const deepPct = fakePct - aiPct;
     const probs = { real: realPct, deepfake: deepPct, ai: aiPct };
 
+    // Video frames suffer H.264 compression smoothing; use 0.45 threshold for video frames, 0.50 for still images
+    const isVideoFrame = Boolean(forensicsHint && forensicsHint.isVideoFrame);
+    const threshold = isVideoFrame ? 0.44 : 0.50;
+
     let key = 'real', label = 'REAL', confidence = realPct;
     let summary = `CommunityForensics v1.1 classifies this media as authentic Real (${realPct}% Real).`;
 
-    if (fakeProb >= 0.50) {
+    if (fakeProb >= threshold) {
       if (deepPct >= aiPct) {
         key = 'deepfake'; label = 'DEEPFAKE'; confidence = fakePct;
         summary = `CommunityForensics v1.1 flagged manipulation (${fakePct}% fake on ${cropUsed} crop) consistent with a face-swap or edited deepfake.`;
