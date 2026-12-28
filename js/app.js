@@ -43,6 +43,8 @@
   function cacheDom() {
     [
       'modelStatusPill', 'modelStatusDot', 'modelStatusText',
+      'cloudConfigBtn', 'cloudBtnDot', 'cloudBtnText',
+      'cloudModal', 'closeCloudModalBtn', 'cfgProxyUrl', 'cfgApiUser', 'cfgApiSecret', 'clearCloudBtn', 'saveCloudBtn',
       'dropzone', 'fileInput',
       'progressBox', 'progressText', 'progressFill', 'progressPct',
       'errorBanner', 'errorText', 'retryModelBtn',
@@ -411,14 +413,23 @@
       const meta = await F.inspectMetadata(file, work.naturalWidth, work.naturalHeight);
       state.meta = meta;
 
-      const ready = await warmupModel();
-      if (!ready) return;
-
-      setProgress(0.84, 'Running neural inference & ELA X-ray…');
+      setProgress(0.84, AI.isCloudConfigured() ? 'Analyzing with Cloud AI & ELA X-ray…' : 'Running neural inference & ELA X-ray…');
       const forensics = await F.analyzeCanvas(work.canvas, { elaQuality: state.elaQuality, elaGain: state.elaGain }, meta);
       state.activeForensics = forensics;
-      // Pass original full-resolution `img` directly so high-res phone photos aren't blurred by double-resizing
-      const verdict = await AI.classifyCanvas(img, MODEL_MODE, (p) => setProgress(p.pct, p.text), forensics);
+
+      let verdict = null;
+      if (AI.isCloudConfigured()) {
+        try {
+          verdict = await AI.classifyCloud(file, 'image');
+        } catch (cloudErr) {
+          showToast(`Cloud AI fallback (${cloudErr.message}) — using local Dual-FP32.`);
+        }
+      }
+      if (!verdict) {
+        const ready = await warmupModel();
+        if (!ready) return;
+        verdict = await AI.classifyCanvas(img, MODEL_MODE, (p) => setProgress(p.pct, p.text), forensics);
+      }
       state.activeVerdict = verdict;
 
       dom.resultsWorkspace.classList.add('active');
@@ -442,8 +453,11 @@
     state.fileName = file.name;
     showError('');
 
-    const ready = await warmupModel();
-    if (!ready) { state.busy = false; return; }
+    const useCloud = AI.isCloudConfigured();
+    if (!useCloud) {
+      const ready = await warmupModel();
+      if (!ready) { state.busy = false; return; }
+    }
 
     const url = URL.createObjectURL(file);
     const video = document.createElement('video');
@@ -455,6 +469,18 @@
         video.onerror = () => reject(new Error('Could not decode video. Try MP4 (H.264) or WebM.'));
       });
 
+      let cloudOverall = null;
+      if (useCloud) {
+        try {
+          setProgress(0.25, 'Uploading video to Cloud AI (Sightengine)…');
+          cloudOverall = await AI.classifyCloud(file, 'video');
+        } catch (cloudErr) {
+          showToast(`Cloud video fallback (${cloudErr.message}) — using local frames.`);
+          const ready = await warmupModel();
+          if (!ready) { state.busy = false; return; }
+        }
+      }
+
       const duration = isFinite(video.duration) && video.duration > 0 ? video.duration : 1;
       const count = duration < 1 ? Math.min(4, state.maxVideoFrames) : state.maxVideoFrames;
       const meta = await F.inspectMetadata(file, video.videoWidth, video.videoHeight);
@@ -463,7 +489,7 @@
       const frames = [];
       for (let i = 0; i < count; i++) {
         const t = Math.min(Math.max(0, duration * ((i + 0.5) / count)), Math.max(0, duration - 0.05));
-        setProgress(i / count, `Analyzing frame ${i + 1} of ${count} (${t.toFixed(2)}s)…`);
+        setProgress(0.35 + (i / count) * 0.6, `Extracting frame ${i + 1} of ${count} (${t.toFixed(2)}s)…`);
 
         await new Promise((resolve) => {
           const onSeeked = () => { cleanup(); resolve(); };
@@ -476,8 +502,7 @@
         const work = F.createWorkingCanvas(video, video.videoWidth, video.videoHeight, 768);
         const forensics = await F.analyzeCanvas(work.canvas, { elaQuality: state.elaQuality, elaGain: state.elaGain }, meta);
         forensics.isVideoFrame = true;
-        // Pass forensics (with BlazeFace boxes!) so every face in the video frame is inspected
-        const verdict = await AI.classifyCanvas(work.canvas, MODEL_MODE, null, forensics);
+        const verdict = cloudOverall || await AI.classifyCanvas(work.canvas, MODEL_MODE, null, forensics);
         forensics.verdict = verdict;
 
         const thumb = document.createElement('canvas');
@@ -487,44 +512,47 @@
         frames.push({ index: i + 1, timestamp: Number(t.toFixed(2)), canvas: work.canvas, thumbUrl: thumb.toDataURL('image/jpeg', 0.72), metrics: forensics, verdict });
       }
 
-      // Peak-aware video aggregation (prevents clean background frames from hiding deepfake frames)
+      // Peak-aware video aggregation (or direct Cloud AI video verdict)
       const counts = { real: 0, deepfake: 0, ai: 0 };
       frames.forEach((f) => { counts[f.verdict.key]++; });
-
-      const ranked = frames.slice().sort((a, b) => (b.verdict.probs.deepfake + b.verdict.probs.ai) - (a.verdict.probs.deepfake + a.verdict.probs.ai));
-      const topK = ranked.slice(0, Math.max(1, Math.ceil(frames.length / 2)));
-
-      let sumR = 0, sumD = 0, sumA = 0;
-      topK.forEach((f) => {
-        sumR += f.verdict.probs.real;
-        sumD += f.verdict.probs.deepfake;
-        sumA += f.verdict.probs.ai;
-      });
-      const kLen = topK.length;
-      const pR = Math.round(sumR / kLen);
-      const pD = Math.round(sumD / kLen);
-      const pA = Math.max(0, 100 - pR - pD);
       const n = frames.length;
 
-      let key = 'real', label = 'REAL', confidence = pR;
-      let summary = `Across ${n} sampled frames, ${counts.real} scored Real with consistent facial & pixel signatures.`;
+      let overallVerdict = cloudOverall;
+      if (!overallVerdict) {
+        const ranked = frames.slice().sort((a, b) => (b.verdict.probs.deepfake + b.verdict.probs.ai) - (a.verdict.probs.deepfake + a.verdict.probs.ai));
+        const topK = ranked.slice(0, Math.max(1, Math.ceil(frames.length / 2)));
 
-      const fakeFrames = counts.deepfake + counts.ai;
-      if (fakeFrames >= Math.max(2, Math.ceil(n * 0.3)) || (pD + pA) >= 46) {
-        if (counts.deepfake >= counts.ai && pD >= pA) {
-          key = 'deepfake'; label = 'DEEPFAKE'; confidence = Math.max(pD, pD + pA);
-          summary = `Flagged ${fakeFrames} of ${n} frames (${topK.length} peak frames avg ${pD + pA}% synthetic/manipulated) — consistent with a deepfake video.`;
-        } else {
-          key = 'ai'; label = 'AI-GENERATED'; confidence = Math.max(pA, pD + pA);
-          summary = `Flagged ${fakeFrames} of ${n} frames (${topK.length} peak frames avg ${pD + pA}% synthetic) — consistent with an AI-generated video.`;
+        let sumR = 0, sumD = 0, sumA = 0;
+        topK.forEach((f) => {
+          sumR += f.verdict.probs.real;
+          sumD += f.verdict.probs.deepfake;
+          sumA += f.verdict.probs.ai;
+        });
+        const kLen = topK.length;
+        const pR = Math.round(sumR / kLen);
+        const pD = Math.round(sumD / kLen);
+        const pA = Math.max(0, 100 - pR - pD);
+
+        let key = 'real', label = 'REAL', confidence = pR;
+        let summary = `Across ${n} sampled frames, ${counts.real} scored Real with consistent facial & pixel signatures.`;
+
+        const fakeFrames = counts.deepfake + counts.ai;
+        if (fakeFrames >= Math.max(2, Math.ceil(n * 0.3)) || (pD + pA) >= 46) {
+          if (counts.deepfake >= counts.ai && pD >= pA) {
+            key = 'deepfake'; label = 'DEEPFAKE'; confidence = Math.max(pD, pD + pA);
+            summary = `Flagged ${fakeFrames} of ${n} frames (${topK.length} peak frames avg ${pD + pA}% synthetic/manipulated) — consistent with a deepfake video.`;
+          } else {
+            key = 'ai'; label = 'AI-GENERATED'; confidence = Math.max(pA, pD + pA);
+            summary = `Flagged ${fakeFrames} of ${n} frames (${topK.length} peak frames avg ${pD + pA}% synthetic) — consistent with an AI-generated video.`;
+          }
         }
-      }
 
-      const overallVerdict = {
-        key, label, confidence, summary, probs: { real: pR, deepfake: pD, ai: pA },
-        engine: AI.MODELS[MODEL_MODE].name, isNeural: true,
-        details: [{ model: `Video Avg (${n} frames)`, probs: { real: pR, deepfake: pD, ai: pA }, note: `Frame votes — ${counts.real} Real · ${counts.deepfake} Deepfake · ${counts.ai} AI-Generated` }],
-      };
+        overallVerdict = {
+          key, label, confidence, summary, probs: { real: pR, deepfake: pD, ai: pA },
+          engine: AI.MODELS[MODEL_MODE].name, isNeural: true,
+          details: [{ model: `Video Avg (${n} frames)`, probs: { real: pR, deepfake: pD, ai: pA }, note: `Frame votes — ${counts.real} Real · ${counts.deepfake} Deepfake · ${counts.ai} AI-Generated` }],
+        };
+      }
 
       state.videoResult = { duration: Number(duration.toFixed(2)), width: video.videoWidth, height: video.videoHeight, frames, counts, overallVerdict };
       state.activeVerdict = overallVerdict;
@@ -732,6 +760,45 @@
     dom.exportCsvBtn.addEventListener('click', exportCsv);
     dom.printBtn.addEventListener('click', () => window.print());
     dom.newFileBtn.addEventListener('click', () => dom.fileInput.click());
+
+    // Cloud AI Settings Modal
+    const refreshCloudBadge = () => {
+      const on = AI.isCloudConfigured();
+      dom.cloudBtnDot.style.background = on ? 'var(--real)' : 'var(--text-muted)';
+      dom.cloudBtnText.textContent = on ? 'Cloud AI On' : 'Cloud AI';
+    };
+    refreshCloudBadge();
+
+    dom.cloudConfigBtn.addEventListener('click', () => {
+      const cfg = AI.getCloudConfig();
+      dom.cfgProxyUrl.value = cfg.proxyUrl || '';
+      dom.cfgApiUser.value = cfg.apiUser || '';
+      dom.cfgApiSecret.value = cfg.apiSecret || '';
+      dom.cloudModal.hidden = false;
+    });
+    dom.closeCloudModalBtn.addEventListener('click', () => { dom.cloudModal.hidden = true; });
+    dom.cloudModal.addEventListener('click', (e) => { if (e.target === dom.cloudModal) dom.cloudModal.hidden = true; });
+    dom.clearCloudBtn.addEventListener('click', () => {
+      AI.setCloudConfig({ proxyUrl: '', apiUser: '', apiSecret: '' });
+      dom.cloudModal.hidden = true;
+      refreshCloudBadge();
+      showToast('Switched to Local Dual-FP32 mode.');
+    });
+    dom.saveCloudBtn.addEventListener('click', () => {
+      AI.setCloudConfig({
+        proxyUrl: dom.cfgProxyUrl.value,
+        apiUser: dom.cfgApiUser.value,
+        apiSecret: dom.cfgApiSecret.value,
+      });
+      dom.cloudModal.hidden = true;
+      refreshCloudBadge();
+      if (AI.isCloudConfigured()) {
+        showToast('Cloud AI enabled! Re-upload or drop a file to test.');
+        if (state.lastFile) handleFile(state.lastFile);
+      } else {
+        showToast('Enter a Worker URL or Sightengine API keys.');
+      }
+    });
 
     // Restored Research Chart, References, Checklist & Evidence Log
     document.querySelectorAll('[data-paper-tab]').forEach((btn) => {
