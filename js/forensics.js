@@ -362,7 +362,7 @@
       mpFaceDetector = await vision.FaceDetector.createFromOptions(fileset, {
         baseOptions: { modelAssetPath: MP_FACE_MODEL, delegate: 'CPU' },
         runningMode: 'IMAGE',
-        minDetectionConfidence: 0.42,
+        minDetectionConfidence: 0.35,
       });
       return mpFaceDetector;
     })();
