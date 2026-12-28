@@ -384,10 +384,20 @@
     const realPct = Math.round((1 - fakeProb) * 100);
     const fakePct = 100 - realPct;
 
+    // Separate DEEPFAKE (face/manipulation) vs AI-GENERATED (full synthetic render):
+    // When faces are detected and face-manipulation models (CF-v1.1 / DF-v2) flag >= 0.44,
+    // classify as DEEPFAKE unless SMOGY AI is overwhelmingly higher (+0.25) with low CF/DF2.
+    const faceManipScore = Math.max(cfFake, df2Fake || 0);
     let aiShare = 0.5;
-    if (smAI !== null && (df2Fake === null || smAI >= df2Fake + 0.08)) aiShare = 0.78;
-    else if (faceBoxes.length > 0 || (df2Fake !== null && df2Fake >= 0.5)) aiShare = 0.26;
-    else aiShare = 0.68;
+    if (faceBoxes.length > 0 && faceManipScore >= 0.44) {
+      aiShare = (smAI !== null && smAI >= faceManipScore + 0.28 && cfFake < 0.44) ? 0.72 : 0.24;
+    } else if (smAI !== null && smAI >= faceManipScore + 0.08) {
+      aiShare = 0.78;
+    } else if (faceBoxes.length > 0 || (df2Fake !== null && df2Fake >= 0.5)) {
+      aiShare = 0.26;
+    } else {
+      aiShare = 0.68;
+    }
 
     const aiPct = Math.round(fakePct * aiShare);
     const deepPct = fakePct - aiPct;
