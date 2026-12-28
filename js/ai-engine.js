@@ -36,9 +36,9 @@
 
   const MODELS = {
     cf_smogy: {
-      name: '3-Model FP32 Ensemble (783 MB · CF-v1.1 + SMOGY + DF-v2)',
-      shortName: '3-Model FP32 Ready',
-      sizeLabel: '783 MB cached',
+      name: 'DeepGuard AI Neural Engine',
+      shortName: 'Engine Ready',
+      sizeLabel: 'Local',
     },
   };
 
@@ -117,7 +117,7 @@
         const cache = await caches.open(CACHE_NAME);
         const hit = await cache.match(remoteUrl);
         if (hit) {
-          if (onProgress) onProgress({ phase: 'init', pct: basePct + spanPct * 0.85, text: `Loading cached ${label}…` });
+          if (onProgress) onProgress({ phase: 'init', pct: basePct + spanPct * 0.85, text: 'Loading cached engine…' });
           return await hit.arrayBuffer();
         }
       } catch (_) { /* continue */ }
@@ -127,12 +127,12 @@
       try {
         const head = await fetch(localUrl, { method: 'HEAD' });
         if (head.ok) {
-          return await fetchWithProgress(localUrl, `Loading ${label}`, fallbackBytes, basePct, spanPct, onProgress);
+          return await fetchWithProgress(localUrl, 'Loading detection engine', fallbackBytes, basePct, spanPct, onProgress);
         }
       } catch (_) { /* fall back to CDN */ }
     }
 
-    const buf = await fetchWithProgress(remoteUrl, `Downloading ${label}`, fallbackBytes, basePct, spanPct, onProgress);
+    const buf = await fetchWithProgress(remoteUrl, 'Loading detection engine', fallbackBytes, basePct, spanPct, onProgress);
     if ('caches' in global) {
       try {
         const cache = await caches.open(CACHE_NAME);
@@ -148,21 +148,21 @@
 
     loadPromise = (async () => {
       try {
-        if (onProgress) onProgress({ phase: 'init', pct: 0.02, text: 'Initializing 3-Model FP32 runtime…' });
+        if (onProgress) onProgress({ phase: 'init', pct: 0.02, text: 'Initializing detector…' });
         const ort = await ensureOrt();
 
         // 1. Primary: CommunityForensics v1.1 FP32 (87.4 MB)
         if (!cfSession) {
-          const cfBuf = await getCachedOrFetch(LOCAL_CF_URL, HF_CF_URL, '[1/3] CommunityForensics FP32', 87442080, 0.03, 0.14, onProgress);
-          if (onProgress) onProgress({ phase: 'init', pct: 0.18, text: 'Starting CommunityForensics session…' });
+          const cfBuf = await getCachedOrFetch(LOCAL_CF_URL, HF_CF_URL, 'Part 1/3', 87442080, 0.03, 0.14, onProgress);
+          if (onProgress) onProgress({ phase: 'init', pct: 0.18, text: 'Preparing detector…' });
           cfSession = await ort.InferenceSession.create(cfBuf, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
         }
 
         // 2. SMOGY AI Detector FP32 (352.0 MB) — graceful fallback if low-RAM device
         if (!smogySession) {
           try {
-            const smBuf = await getCachedOrFetch(null, HF_SMOGY_URL, '[2/3] SMOGY AI FP32', 352000000, 0.20, 0.38, onProgress);
-            if (onProgress) onProgress({ phase: 'init', pct: 0.59, text: 'Starting SMOGY AI session…' });
+            const smBuf = await getCachedOrFetch(null, HF_SMOGY_URL, 'Part 2/3', 352000000, 0.20, 0.38, onProgress);
+            if (onProgress) onProgress({ phase: 'init', pct: 0.59, text: 'Preparing detector…' });
             smogySession = await ort.InferenceSession.create(smBuf, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
           } catch (smErr) {
             console.warn('SMOGY FP32 skipped (device memory/network):', smErr.message);
@@ -172,16 +172,15 @@
         // 3. DeepFake-Detector-v2 FP32 (343.4 MB) — graceful fallback if low-RAM device
         if (!dfv2Session) {
           try {
-            const dfBuf = await getCachedOrFetch(null, HF_DFV2_URL, '[3/3] DeepFake-v2 FP32', 343400000, 0.60, 0.36, onProgress);
-            if (onProgress) onProgress({ phase: 'init', pct: 0.97, text: 'Starting DeepFake-v2 session…' });
+            const dfBuf = await getCachedOrFetch(null, HF_DFV2_URL, 'Part 3/3', 343400000, 0.60, 0.36, onProgress);
+            if (onProgress) onProgress({ phase: 'init', pct: 0.97, text: 'Finalizing detector…' });
             dfv2Session = await ort.InferenceSession.create(dfBuf, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
           } catch (dfErr) {
             console.warn('DeepFake-v2 FP32 skipped (device memory/network):', dfErr.message);
           }
         }
 
-        const activeCount = [cfSession, smogySession, dfv2Session].filter(Boolean).length;
-        if (onProgress) onProgress({ phase: 'ready', pct: 1, text: `${activeCount}-Model FP32 Ready` });
+        if (onProgress) onProgress({ phase: 'ready', pct: 1, text: 'Engine Ready' });
         return true;
       } catch (err) {
         loadPromise = null;
@@ -307,7 +306,7 @@
     const sh = source.naturalHeight || source.videoHeight || source.height;
     const faceBoxes = (forensicsHint && forensicsHint.faces && forensicsHint.faces.boxes) ? forensicsHint.faces.boxes : [];
 
-    // 1. CommunityForensics v1.1 FP32 (Center+TTA + up to 2 BlazeFace multi-scale crops)
+    // 1. CommunityForensics v1.1 FP32 (Center+TTA + up to 4 BlazeFace multi-scale crops)
     const cfOrig = await runCF(ort, buildCropTensor(source, 'center', null, 384, CLIP_MEAN, CLIP_STD, false));
     const cfFlip = await runCF(ort, buildCropTensor(source, 'center', null, 384, CLIP_MEAN, CLIP_STD, true));
     let cfLogit = (cfOrig.logit + cfFlip.logit) * 0.5;
@@ -317,7 +316,7 @@
     if (faceBoxes.length > 0 && forensicsHint.width && forensicsHint.height) {
       const sx = sw / forensicsHint.width;
       const sy = sh / forensicsHint.height;
-      const maxFaces = Math.min(2, faceBoxes.length);
+      const maxFaces = Math.min(4, faceBoxes.length);
       for (let i = 0; i < maxFaces; i++) {
         const b = faceBoxes[i];
         const scaledBox = { x: b.x * sx, y: b.y * sy, width: b.width * sx, height: b.height * sy };
@@ -343,7 +342,7 @@
       }
     }
 
-    // 3. DeepFake-Detector-v2 FP32 (343 MB) — inspect center + primary face
+    // 3. DeepFake-Detector-v2 FP32 (343 MB) — inspect center + up to 4 detected faces
     let df2Fake = null;
     if (dfv2Session) {
       const d1 = await runDFv2(ort, buildCropTensor(source, 'center', null, 224, HALF_NORM, HALF_NORM, false));
@@ -351,10 +350,13 @@
       if (faceBoxes.length > 0 && forensicsHint.width && forensicsHint.height) {
         const sx = sw / forensicsHint.width;
         const sy = sh / forensicsHint.height;
-        const b = faceBoxes[0];
-        const scaledBox = { x: b.x * sx, y: b.y * sy, width: b.width * sx, height: b.height * sy };
-        const dfFace = await runDFv2(ort, buildCropTensor(source, 'box', scaledBox, 224, HALF_NORM, HALF_NORM, false, 1.35));
-        if (dfFace.deepfakeProb > df2Fake) df2Fake = dfFace.deepfakeProb;
+        const maxDfFaces = Math.min(4, faceBoxes.length);
+        for (let i = 0; i < maxDfFaces; i++) {
+          const b = faceBoxes[i];
+          const scaledBox = { x: b.x * sx, y: b.y * sy, width: b.width * sx, height: b.height * sy };
+          const dfFace = await runDFv2(ort, buildCropTensor(source, 'box', scaledBox, 224, HALF_NORM, HALF_NORM, false, 1.35));
+          if (dfFace.deepfakeProb > df2Fake) df2Fake = dfFace.deepfakeProb;
+        }
       }
     }
 
