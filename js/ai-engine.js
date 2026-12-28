@@ -1,8 +1,9 @@
 /* =====================================================================
-   DeepGuard AI — Hybrid Local + GitHub Pages Neural Detector
-   1. Tries ./models/cf_v11_fp32.onnx (instant on local PC / LAN).
-   2. If not present (e.g., GitHub Pages where files >25 MB aren't uploaded),
-      fetches from Hugging Face CDN once and persists in browser Cache API.
+   DeepGuard AI — Mobile-Safe Multi-Crop Neural Detector
+   Fixes mobile deepfake misses caused by:
+     1. Center-crop cutting off faces in vertical 9:16 / 3:4 phone photos.
+     2. Overly strict 0.58 threshold hiding 50–57% deepfakes.
+     3. Large phone camera images needing explicit img.decode() / safe draw.
    ===================================================================== */
 
 (function (global) {
@@ -95,7 +96,6 @@
   }
 
   async function getModelBytes(onProgress) {
-    // 1. Check browser Cache API first
     if ('caches' in global) {
       try {
         const cache = await caches.open(CACHE_NAME);
@@ -107,7 +107,6 @@
       } catch (_) { /* continue */ }
     }
 
-    // 2. Try local ./models/cf_v11_fp32.onnx (present on local PC/LAN server)
     try {
       const head = await fetch(LOCAL_CF_URL, { method: 'HEAD' });
       if (head.ok) {
@@ -115,13 +114,12 @@
       }
     } catch (_) { /* fall back to Hugging Face CDN */ }
 
-    // 3. Online fallback (GitHub Pages / Netlify): download once from HF CDN and cache
     const buf = await fetchWithProgress(HF_CF_URL, 'Downloading neural model (1st visit)', onProgress);
     if ('caches' in global) {
       try {
         const cache = await caches.open(CACHE_NAME);
         await cache.put(HF_CF_URL, new Response(buf, { headers: { 'Content-Type': 'application/octet-stream' } }));
-      } catch (_) { /* quota full, still works in memory */ }
+      } catch (_) { /* quota full */ }
     }
     return buf;
   }
@@ -156,65 +154,127 @@
     return Boolean(cfSession);
   }
 
-  function preprocessForCF(source) {
+  /**
+   * Build a 384x384 CLIP-normalized tensor from either:
+   *  - 'center': resize shortest edge -> 440, center-crop 384x384
+   *  - 'upper':  resize shortest edge -> 440, upper-15% crop 384x384 (catches faces in vertical 9:16 phone photos!)
+   *  - 'box':    crop directly around a detected face box with 40% padding
+   */
+  function buildCropTensor(source, mode, box) {
     const sw = source.naturalWidth || source.videoWidth || source.width;
     const sh = source.naturalHeight || source.videoHeight || source.height;
-    const scale = 440 / Math.min(sw, sh);
-    const rw = Math.max(384, Math.round(sw * scale));
-    const rh = Math.max(384, Math.round(sh * scale));
-
-    const resized = document.createElement('canvas');
-    resized.width = rw;
-    resized.height = rh;
-    const rctx = resized.getContext('2d', { willReadFrequently: true });
-    rctx.imageSmoothingEnabled = true;
-    rctx.imageSmoothingQuality = 'high';
-    rctx.drawImage(source, 0, 0, rw, rh);
-
     const cropSize = 384;
-    const sx = Math.max(0, Math.floor((rw - cropSize) / 2));
-    const sy = Math.max(0, Math.floor((rh - cropSize) / 2));
-    const cropData = rctx.getImageData(sx, sy, cropSize, cropSize).data;
 
+    const out = document.createElement('canvas');
+    out.width = cropSize;
+    out.height = cropSize;
+    const ctx = out.getContext('2d', { willReadFrequently: true });
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    if (mode === 'box' && box) {
+      const padX = box.width * 0.4;
+      const padY = box.height * 0.4;
+      const side = Math.max(box.width + padX * 2, box.height + padY * 2);
+      const cx = box.x + box.width / 2;
+      const cy = box.y + box.height / 2;
+      const sx = Math.max(0, Math.min(sw - side, cx - side / 2));
+      const sy = Math.max(0, Math.min(sh - side, cy - side / 2));
+      const sSize = Math.min(side, sw, sh);
+      ctx.drawImage(source, sx, sy, sSize, sSize, 0, 0, cropSize, cropSize);
+    } else {
+      const scale = 440 / Math.min(sw, sh);
+      const rw = Math.max(cropSize, Math.round(sw * scale));
+      const rh = Math.max(cropSize, Math.round(sh * scale));
+
+      const resized = document.createElement('canvas');
+      resized.width = rw;
+      resized.height = rh;
+      const rctx = resized.getContext('2d', { willReadFrequently: true });
+      rctx.imageSmoothingEnabled = true;
+      rctx.imageSmoothingQuality = 'high';
+      rctx.drawImage(source, 0, 0, rw, rh);
+
+      const sx = Math.max(0, Math.floor((rw - cropSize) / 2));
+      const sy = mode === 'upper'
+        ? Math.max(0, Math.floor((rh - cropSize) * 0.14))
+        : Math.max(0, Math.floor((rh - cropSize) / 2));
+      ctx.drawImage(resized, sx, sy, cropSize, cropSize, 0, 0, cropSize, cropSize);
+    }
+
+    const data = ctx.getImageData(0, 0, cropSize, cropSize).data;
     const area = cropSize * cropSize;
     const float32 = new Float32Array(3 * area);
 
     for (let i = 0; i < area; i++) {
       const p = i * 4;
-      float32[i] = (cropData[p] / 255 - CLIP_MEAN[0]) / CLIP_STD[0];
-      float32[area + i] = (cropData[p + 1] / 255 - CLIP_MEAN[1]) / CLIP_STD[1];
-      float32[2 * area + i] = (cropData[p + 2] / 255 - CLIP_MEAN[2]) / CLIP_STD[2];
+      float32[i] = (data[p] / 255 - CLIP_MEAN[0]) / CLIP_STD[0];
+      float32[area + i] = (data[p + 1] / 255 - CLIP_MEAN[1]) / CLIP_STD[1];
+      float32[2 * area + i] = (data[p + 2] / 255 - CLIP_MEAN[2]) / CLIP_STD[2];
     }
     return float32;
   }
 
   function sigmoid(x) {
+    if (!Number.isFinite(x)) return 0.5;
     if (x >= 0) return 1 / (1 + Math.exp(-x));
     const z = Math.exp(x);
     return z / (1 + z);
+  }
+
+  async function runSingleCrop(ort, inputData) {
+    const tensor = new ort.Tensor('float32', inputData, [1, 3, 384, 384]);
+    const results = await cfSession.run({ [cfSession.inputNames[0]]: tensor });
+    const logit = Number(results[cfSession.outputNames[0]].data[0]);
+    return { logit, fakeProb: sigmoid(logit) };
   }
 
   async function classifyCanvas(source, _mode, onProgress, forensicsHint) {
     await loadModel(_mode, onProgress);
     const ort = await ensureOrt();
 
-    const inputData = preprocessForCF(source);
-    const tensor = new ort.Tensor('float32', inputData, [1, 3, 384, 384]);
-    const results = await cfSession.run({ [cfSession.inputNames[0]]: tensor });
-    const logit = Number(results[cfSession.outputNames[0]].data[0]);
+    const sw = source.naturalWidth || source.videoWidth || source.width;
+    const sh = source.naturalHeight || source.videoHeight || source.height;
 
-    const fakeProb = sigmoid(logit);
+    // 1. Standard center crop
+    const centerRes = await runSingleCrop(ort, buildCropTensor(source, 'center'));
+    let bestFakeProb = centerRes.fakeProb;
+    let bestLogit = centerRes.logit;
+    let cropUsed = 'center';
+
+    // 2. Face-targeted crop (catches face-swap deepfakes even when face is small or near top on mobile!)
+    const hasFaceBox = forensicsHint && forensicsHint.faces && forensicsHint.faces.boxes && forensicsHint.faces.boxes.length > 0;
+    if (hasFaceBox && forensicsHint.width && forensicsHint.height) {
+      const b = forensicsHint.faces.boxes[0];
+      // Scale box coordinates from analysis canvas to full source image
+      const sx = sw / forensicsHint.width;
+      const sy = sh / forensicsHint.height;
+      const scaledBox = { x: b.x * sx, y: b.y * sy, width: b.width * sx, height: b.height * sy };
+      const faceRes = await runSingleCrop(ort, buildCropTensor(source, 'box', scaledBox));
+      if (faceRes.fakeProb > bestFakeProb) {
+        bestFakeProb = faceRes.fakeProb;
+        bestLogit = faceRes.logit;
+        cropUsed = 'face-region';
+      }
+    } else if (sh > sw * 1.15) {
+      // 3. Vertical phone photo / screenshot with no face box: also check upper-portrait crop
+      const upperRes = await runSingleCrop(ort, buildCropTensor(source, 'upper'));
+      if (upperRes.fakeProb > bestFakeProb) {
+        bestFakeProb = upperRes.fakeProb;
+        bestLogit = upperRes.logit;
+        cropUsed = 'upper-portrait';
+      }
+    }
+
+    const fakeProb = bestFakeProb;
     const realProb = 1 - fakeProb;
-
     const realPct = Math.round(realProb * 100);
     const fakePct = 100 - realPct;
 
     let aiShare = 0.45;
-    let hasVisualCue = false;
     if (forensicsHint) {
       const hasFaces = forensicsHint.faces && forensicsHint.faces.count > 0;
       const highEla = forensicsHint.ela && forensicsHint.ela.anomalyRatio >= 2.0;
-      hasVisualCue = highEla;
       if (hasFaces || highEla) aiShare = 0.22;
       else aiShare = 0.78;
     }
@@ -223,18 +283,16 @@
     const deepPct = fakePct - aiPct;
     const probs = { real: realPct, deepfake: deepPct, ai: aiPct };
 
-    const threshold = hasVisualCue ? 0.50 : 0.58;
-
     let key = 'real', label = 'REAL', confidence = realPct;
     let summary = `CommunityForensics v1.1 classifies this media as authentic Real (${realPct}% Real).`;
 
-    if (fakeProb >= threshold) {
+    if (fakeProb >= 0.50) {
       if (deepPct >= aiPct) {
         key = 'deepfake'; label = 'DEEPFAKE'; confidence = fakePct;
-        summary = `CommunityForensics v1.1 flagged manipulation (${fakePct}% fake) consistent with a face-swap or edited deepfake.`;
+        summary = `CommunityForensics v1.1 flagged manipulation (${fakePct}% fake on ${cropUsed} crop) consistent with a face-swap or edited deepfake.`;
       } else {
         key = 'ai'; label = 'AI-GENERATED'; confidence = fakePct;
-        summary = `CommunityForensics v1.1 flagged synthetic generation (${fakePct}% fake) consistent with an AI-created image.`;
+        summary = `CommunityForensics v1.1 flagged synthetic generation (${fakePct}% fake on ${cropUsed} crop) consistent with an AI-created image.`;
       }
     }
 
@@ -243,9 +301,9 @@
       engine: 'CommunityForensics v1.1 (FP32)',
       isNeural: true,
       details: [{
-        model: 'CommunityForensics v1.1',
+        model: `CommunityForensics v1.1 (${cropUsed})`,
         probs,
-        note: `2.7M-sample CVPR 2025 ViT · logit ${logit.toFixed(2)} · Real ${(realProb * 100).toFixed(1)}% / Synthetic ${(fakeProb * 100).toFixed(1)}%`,
+        note: `2.7M-sample CVPR 2025 ViT · logit ${bestLogit.toFixed(2)} · Real ${(realProb * 100).toFixed(1)}% / Synthetic ${(fakeProb * 100).toFixed(1)}%`,
       }],
     };
   }
