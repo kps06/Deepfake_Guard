@@ -522,8 +522,14 @@
       const frameFakeAvg = (sumD + sumA) / kLen / 100;
       const tFake = temporal ? temporal.temporalFakeProb : 0;
 
-      // Blend spatial per-frame ViT probability with Temporal Video Model probability
-      const combinedFake = Math.min(0.99, temporal ? Math.max(frameFakeAvg, 0.55 * frameFakeAvg + 0.45 * tFake) : frameFakeAvg);
+      // If Temporal Video Model flags strong temporal morphing/flicker (>= 0.52),
+      // don't let compressed spatial frames drag it down below 50%.
+      const combinedFake = Math.min(
+        0.99,
+        temporal
+          ? (tFake >= 0.52 ? Math.max(frameFakeAvg, tFake) : Math.max(frameFakeAvg, 0.55 * frameFakeAvg + 0.45 * tFake))
+          : frameFakeAvg
+      );
       const pR = Math.round((1 - combinedFake) * 100);
       const totalFakePct = 100 - pR;
       const deepShare = (sumD + sumA) > 0 ? sumD / (sumD + sumA) : 0.5;
