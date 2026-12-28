@@ -32,9 +32,9 @@
       landmarker = await vision.FaceLandmarker.createFromOptions(fileset, {
         baseOptions: { modelAssetPath: MP_LANDMARKER_MODEL, delegate: 'CPU' },
         runningMode: 'IMAGE',
-        numFaces: 3,
-        minFaceDetectionConfidence: 0.4,
-        minFacePresenceConfidence: 0.4,
+        numFaces: 5,
+        minFaceDetectionConfidence: 0.32,
+        minFacePresenceConfidence: 0.32,
       });
       return landmarker;
     })();
@@ -192,14 +192,14 @@
       }
     }
 
-    // Analyze landmark stability across all sampled frames (track left-most & right-most faces separately)
-    const leftFaces = [];
-    const rightFaces = [];
+    // Analyze landmark stability across all sampled frames (track up to 4 faces by position)
+    const faceSlots = [[], [], [], []];
     sigs.forEach((s) => {
       if (!s.hasLandmarks || !s.faces.length) return;
       const sorted = s.faces.slice().sort((a, b) => a.cx - b.cx);
-      leftFaces.push(sorted[0]);
-      if (sorted.length > 1) rightFaces.push(sorted[sorted.length - 1]);
+      for (let i = 0; i < Math.min(4, sorted.length); i++) {
+        faceSlots[i].push(sorted[i]);
+      }
     });
 
     const calcFaceDrift = (arr) => {
@@ -211,10 +211,14 @@
       };
     };
 
-    const d1 = calcFaceDrift(leftFaces);
-    const d2 = calcFaceDrift(rightFaces);
-    const geomVariance = Math.max(d1.geom, d2.geom);
-    const eyeAsymSwing = Math.max(d1.eye, d2.eye);
+    let geomVariance = 0;
+    let eyeAsymSwing = 0;
+    faceSlots.forEach((slot) => {
+      const d = calcFaceDrift(slot);
+      if (d.geom > geomVariance) geomVariance = d.geom;
+      if (d.eye > eyeAsymSwing) eyeAsymSwing = d.eye;
+    });
+    const leftFaces = faceSlots[0];
 
     const avgFlicker = pairCount > 0 ? microFlickerRatio / pairCount : 0;
 
