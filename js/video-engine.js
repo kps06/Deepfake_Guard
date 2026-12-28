@@ -192,58 +192,67 @@
       }
     }
 
-    // Analyze landmark stability across all sampled frames
-    const allFaces = [];
+    // Analyze landmark stability across all sampled frames (track left-most & right-most faces separately)
+    const leftFaces = [];
+    const rightFaces = [];
     sigs.forEach((s) => {
-      if (s.hasLandmarks && s.faces[0]) allFaces.push(s.faces[0]);
+      if (!s.hasLandmarks || !s.faces.length) return;
+      const sorted = s.faces.slice().sort((a, b) => a.cx - b.cx);
+      leftFaces.push(sorted[0]);
+      if (sorted.length > 1) rightFaces.push(sorted[sorted.length - 1]);
     });
 
-    let geomVariance = 0;
-    let eyeAsymSwing = 0;
-    if (allFaces.length >= 2) {
-      const nc = allFaces.map((f) => f.noseChinRatio);
-      const en = allFaces.map((f) => f.eyeNoseRatio);
-      const el = allFaces.map((f) => f.eyeLumDiff);
+    const calcFaceDrift = (arr) => {
+      if (arr.length < 2) return { geom: 0, eye: 0 };
+      const span = (vals) => Math.max(...vals) - Math.min(...vals);
+      return {
+        geom: span(arr.map((f) => f.noseChinRatio)) * 0.5 + span(arr.map((f) => f.eyeNoseRatio)) * 0.5,
+        eye: span(arr.map((f) => f.eyeLumDiff)),
+      };
+    };
 
-      const span = (arr) => Math.max(...arr) - Math.min(...arr);
-      geomVariance = span(nc) * 0.5 + span(en) * 0.5;
-      eyeAsymSwing = span(el);
-    }
+    const d1 = calcFaceDrift(leftFaces);
+    const d2 = calcFaceDrift(rightFaces);
+    const geomVariance = Math.max(d1.geom, d2.geom);
+    const eyeAsymSwing = Math.max(d1.eye, d2.eye);
 
     const avgFlicker = pairCount > 0 ? microFlickerRatio / pairCount : 0;
 
-    // Combine temporal anomalies into a calibrated probability [0..0.92]
-    let temporalScore = 0.08;
+    // Combine temporal anomalies into a calibrated probability [0..0.94]
+    let temporalScore = 0.10;
     const notes = [];
 
-    if (eyeAsymSwing >= 22) {
-      temporalScore += 0.34;
+    if (eyeAsymSwing >= 20) {
+      temporalScore += 0.36;
       notes.push(`Eye-region asymmetry shifted ${eyeAsymSwing.toFixed(1)} levels across frames`);
-    } else if (eyeAsymSwing >= 14) {
-      temporalScore += 0.16;
-      notes.push(`Moderate eye-region lighting/asymmetry shift (${eyeAsymSwing.toFixed(1)})`);
+    } else if (eyeAsymSwing >= 12) {
+      temporalScore += 0.20;
+      notes.push(`Eye-region lighting/asymmetry shift (${eyeAsymSwing.toFixed(1)})`);
     }
 
-    if (geomVariance >= 0.14) {
-      temporalScore += 0.28;
+    if (geomVariance >= 0.13) {
+      temporalScore += 0.30;
       notes.push(`3D facial proportion drift (${geomVariance.toFixed(2)})`);
     } else if (geomVariance >= 0.08) {
-      temporalScore += 0.14;
+      temporalScore += 0.16;
     }
 
     if (microFaceFlip > 0) {
-      temporalScore += Math.min(0.28, microFaceFlip * 0.16);
-      notes.push(`Short-interval (0.25s) landmark/eye jump detected (${microFaceFlip}×)`);
+      temporalScore += Math.min(0.32, microFaceFlip * 0.18);
+      notes.push(`Short-interval (0.25s) landmark/eye jump (${microFaceFlip}×)`);
     }
 
-    if (avgFlicker >= 1.55) {
-      temporalScore += 0.16;
+    if (avgFlicker >= 1.75) {
+      temporalScore += 0.44;
+      notes.push(`Strong temporal edge flicker (${avgFlicker.toFixed(2)}×)`);
+    } else if (avgFlicker >= 1.50) {
+      temporalScore += 0.26;
       notes.push(`High-frequency temporal edge flicker (${avgFlicker.toFixed(2)}×)`);
     }
 
-    temporalScore = Math.min(0.92, Math.max(0.05, temporalScore));
+    temporalScore = Math.min(0.94, Math.max(0.06, temporalScore));
     if (!notes.length) {
-      notes.push(`3D facial landmarks (${allFaces.length} frames) & temporal motion remained consistent.`);
+      notes.push(`3D facial landmarks (${leftFaces.length} frames) & temporal motion remained consistent.`);
     }
 
     return {
@@ -251,7 +260,7 @@
       eyeAsymSwing: Number(eyeAsymSwing.toFixed(1)),
       geomVariance: Number(geomVariance.toFixed(2)),
       avgFlicker: Number(avgFlicker.toFixed(2)),
-      landmarkFrames: allFaces.length,
+      landmarkFrames: leftFaces.length,
       notes,
     };
   }
