@@ -269,19 +269,23 @@
   }
 
   /**
-   * IMAGE CLASSIFICATION: Clean CommunityForensics v1.1 FP32 only (the exact
-   * model that gave accurate image predictions), with BlazeFace face-crop.
+   * IMAGE CLASSIFICATION: Specialist-Max Ensemble
+   * - CommunityForensics v1.1 FP32 (deepfakes / face-swaps)
+   * - AI-Detect Distilled FP32 (Midjourney / Stable Diffusion / DALL-E)
+   * Uses non-diluting specialist fusion: if either specialist strongly flags
+   * AI or Deepfake (>= 0.58), it is preserved rather than averaged down!
    */
   async function classifyImage(source, onProgress, forensicsHint) {
     await loadModel(null, onProgress);
+    await ensureVideoAidModel(onProgress);
     const ort = await ensureOrt();
 
     const sw = source.naturalWidth || source.videoWidth || source.width;
     const sh = source.naturalHeight || source.videoHeight || source.height;
 
     const centerRes = await runCF(ort, buildCropTensor(source, 'center', null, 384, CLIP_MEAN, CLIP_STD));
-    let bestFakeProb = centerRes.fakeProb;
-    let bestLogit = centerRes.logit;
+    let cfFake = centerRes.fakeProb;
+    let cfLogit = centerRes.logit;
     let cropUsed = 'center';
 
     const faceBoxes = (forensicsHint && forensicsHint.faces && forensicsHint.faces.boxes) ? forensicsHint.faces.boxes : [];
@@ -291,58 +295,74 @@
       const b = faceBoxes[0];
       const scaledBox = { x: b.x * sx, y: b.y * sy, width: b.width * sx, height: b.height * sy };
       const faceRes = await runCF(ort, buildCropTensor(source, 'box', scaledBox, 384, CLIP_MEAN, CLIP_STD, 1.4));
-      if (faceRes.fakeProb > bestFakeProb) {
-        bestFakeProb = faceRes.fakeProb;
-        bestLogit = faceRes.logit;
+      if (faceRes.fakeProb > cfFake) {
+        cfFake = faceRes.fakeProb;
+        cfLogit = faceRes.logit;
         cropUsed = 'face-region';
       }
     } else if (sh > sw * 1.15) {
       const upperRes = await runCF(ort, buildCropTensor(source, 'upper', null, 384, CLIP_MEAN, CLIP_STD));
-      if (upperRes.fakeProb > bestFakeProb) {
-        bestFakeProb = upperRes.fakeProb;
-        bestLogit = upperRes.logit;
+      if (upperRes.fakeProb > cfFake) {
+        cfFake = upperRes.fakeProb;
+        cfLogit = upperRes.logit;
         cropUsed = 'upper-portrait';
       }
     }
 
-    const fakeProb = bestFakeProb;
-    const realProb = 1 - fakeProb;
-    const realPct = Math.round(realProb * 100);
+    const aidCenter = await runAID(ort, buildCropTensor(source, 'center', null, 224, [0.5, 0.5, 0.5], [0.5, 0.5, 0.5]));
+    let aidFake = aidCenter.fakeProb;
+    if (sh > sw * 1.15) {
+      const aidUpper = await runAID(ort, buildCropTensor(source, 'upper', null, 224, [0.5, 0.5, 0.5], [0.5, 0.5, 0.5]));
+      if (aidUpper.fakeProb > aidFake) aidFake = aidUpper.fakeProb;
+    }
+
+    // Non-diluting fusion: if either specialist is >= 0.58, use max-weighted score
+    let fakeProb = 0.55 * cfFake + 0.45 * aidFake;
+    if (cfFake >= 0.58 || aidFake >= 0.58) {
+      fakeProb = Math.max(fakeProb, Math.max(cfFake, aidFake) * 0.95);
+    }
+
+    const realPct = Math.round((1 - fakeProb) * 100);
     const fakePct = 100 - realPct;
 
-    let aiShare = 0.45;
-    if (forensicsHint) {
-      const hasFaces = faceBoxes.length > 0;
-      const highEla = forensicsHint.ela && forensicsHint.ela.anomalyRatio >= 2.0;
-      aiShare = (hasFaces || highEla) ? 0.22 : 0.78;
-    }
+    let aiShare = 0.5;
+    if (aidFake >= cfFake + 0.08) aiShare = 0.80;
+    else if (faceBoxes.length > 0) aiShare = 0.25;
+    else aiShare = 0.72;
 
     const aiPct = Math.round(fakePct * aiShare);
     const deepPct = fakePct - aiPct;
     const probs = { real: realPct, deepfake: deepPct, ai: aiPct };
 
     let key = 'real', label = 'REAL', confidence = realPct;
-    let summary = `CommunityForensics v1.1 classifies this image as authentic Real (${realPct}% Real).`;
+    let summary = `CommunityForensics & AI-Detect classify this image as authentic Real (${realPct}% Real).`;
 
     if (fakeProb >= 0.50) {
       if (deepPct >= aiPct) {
         key = 'deepfake'; label = 'DEEPFAKE'; confidence = fakePct;
-        summary = `CommunityForensics v1.1 flagged manipulation (${fakePct}% fake on ${cropUsed}) consistent with a deepfake.`;
+        summary = `Detected manipulation (${fakePct}% fake on ${cropUsed}) consistent with a deepfake.`;
       } else {
         key = 'ai'; label = 'AI-GENERATED'; confidence = fakePct;
-        summary = `CommunityForensics v1.1 flagged synthetic generation (${fakePct}% fake on ${cropUsed}) consistent with AI-generated media.`;
+        summary = `Detected synthetic generation (${fakePct}% synthetic) consistent with an AI-generated image.`;
       }
     }
 
     return {
       key, label, confidence, summary, probs,
-      engine: 'CommunityForensics v1.1 (FP32)',
+      engine: 'Dual-FP32 Specialist (CF-v1.1 + AI-Detect)',
       isNeural: true,
-      details: [{
-        model: `CommunityForensics v1.1 (${cropUsed})`,
-        probs,
-        note: `2.7M-sample CVPR 2025 ViT · logit ${bestLogit.toFixed(2)} · Real ${(realProb * 100).toFixed(1)}% / Synthetic ${(fakeProb * 100).toFixed(1)}%`,
-      }],
+      details: [
+        {
+          model: `CommunityForensics v1.1 (${cropUsed})`,
+          probs: { real: Math.round((1 - cfFake) * 100), deepfake: Math.round(cfFake * 100), ai: 0 },
+          note: `2.7M-sample ViT · logit ${cfLogit.toFixed(2)} · Real ${((1 - cfFake) * 100).toFixed(1)}% / Fake ${(cfFake * 100).toFixed(1)}%`,
+        },
+        {
+          model: 'AI-Detect Distilled FP32',
+          probs: { real: Math.round((1 - aidFake) * 100), deepfake: 0, ai: Math.round(aidFake * 100) },
+          note: `AI-Generated specialist · Real ${((1 - aidFake) * 100).toFixed(1)}% / AI ${(aidFake * 100).toFixed(1)}%`,
+        },
+      ],
     };
   }
 
