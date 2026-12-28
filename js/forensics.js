@@ -341,8 +341,67 @@
     };
   }
 
-  /** 6. Face Localization (native FaceDetector API or YCbCr heuristic). */
+  /**
+   * 6. Real Neural Face Localization (MediaPipe BlazeFace ~230 KB).
+   * Accurately detects actual human/synthetic faces (never hands or clothing).
+   * Falls back to Chromium FaceDetector API or skin-cluster heuristic only if offline.
+   */
+  const MP_VISION_CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/vision_bundle.mjs';
+  const MP_WASM_DIR = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm';
+  const MP_FACE_MODEL = 'https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite';
+
+  let mpFaceDetector = null;
+  let mpLoading = null;
+
+  async function ensureMediaPipeFaceDetector() {
+    if (mpFaceDetector) return mpFaceDetector;
+    if (mpLoading) return mpLoading;
+    mpLoading = (async () => {
+      const vision = await import(MP_VISION_CDN);
+      const fileset = await vision.FilesetResolver.forVisionTasks(MP_WASM_DIR);
+      mpFaceDetector = await vision.FaceDetector.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: MP_FACE_MODEL, delegate: 'CPU' },
+        runningMode: 'IMAGE',
+        minDetectionConfidence: 0.42,
+      });
+      return mpFaceDetector;
+    })();
+    try {
+      return await mpLoading;
+    } catch (err) {
+      mpLoading = null;
+      throw err;
+    }
+  }
+
   async function detectFaces(canvas) {
+    // 1. Primary: MediaPipe BlazeFace neural detector (accurate, ignores hands/armor)
+    try {
+      const detector = await ensureMediaPipeFaceDetector();
+      const res = detector.detect(canvas);
+      const detections = (res && res.detections) ? res.detections : [];
+      const boxes = detections
+        .map((d) => d.boundingBox)
+        .filter((b) => b && b.width > 12 && b.height > 12)
+        .map((b) => ({
+          x: Math.max(0, Math.round(b.originX)),
+          y: Math.max(0, Math.round(b.originY)),
+          width: Math.min(canvas.width - Math.max(0, Math.round(b.originX)), Math.round(b.width)),
+          height: Math.min(canvas.height - Math.max(0, Math.round(b.originY)), Math.round(b.height)),
+        }))
+        .sort((a, b) => b.width * b.height - a.width * a.height)
+        .slice(0, 6);
+
+      return {
+        method: 'MediaPipe BlazeFace (Neural)',
+        isHeuristic: false,
+        count: boxes.length,
+        boxes,
+      };
+    } catch (_) {
+      // Fall through to browser native API or offline heuristic
+    }
+
     if (typeof global.FaceDetector === 'function') {
       try {
         const det = new global.FaceDetector({ fastMode: true, maxDetectedFaces: 8 });
