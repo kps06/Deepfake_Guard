@@ -107,24 +107,24 @@
   async function warmupModel() {
     showError('');
     if (AI.isLoaded(MODEL_MODE)) {
-      setStatus('ready', 'Neural Engine Ready');
+      setStatus('ready', 'Engine Ready');
       setProgress(null);
       return true;
     }
-    setStatus('loading', 'Loading Neural Engine…');
+    setStatus('loading', 'Loading…');
     try {
       await AI.loadModel(MODEL_MODE, (info) => {
         if (info.phase === 'download' || info.phase === 'init') {
           setProgress(info.pct || 0.05, info.text);
         }
       });
-      setStatus('ready', 'Neural Engine Ready');
+      setStatus('ready', 'Engine Ready');
       setProgress(null);
       return true;
     } catch (err) {
-      setStatus('error', 'Engine Load Failed');
+      setStatus('error', 'Load Failed');
       setProgress(null);
-      showError(`Could not load neural models (${err.message}). Check internet connection and click Retry.`);
+      showError(`Could not load detection engine (${err.message}). Check internet connection and click Retry.`);
       return false;
     }
   }
@@ -414,7 +414,7 @@
       const ready = await warmupModel();
       if (!ready) return;
 
-      setProgress(0.84, 'Running 3-Model FP32 Ensemble & ELA X-ray…');
+      setProgress(0.84, 'Analyzing image & X-ray…');
       const forensics = await F.analyzeCanvas(work.canvas, { elaQuality: state.elaQuality, elaGain: state.elaGain }, meta);
       state.activeForensics = forensics;
       const verdict = await AI.classifyCanvas(img, MODEL_MODE, (p) => setProgress(p.pct, p.text), forensics);
@@ -497,7 +497,7 @@
       // Run Dedicated Temporal Video Model (MediaPipe 478 3D Landmarks + Inter-Frame Flicker)
       let temporal = null;
       if (window.DeepGuard.videoModel) {
-        setProgress(0.92, 'Running Temporal 3D Face-Landmark Video Model…');
+        setProgress(0.92, 'Checking multi-face temporal consistency…');
         temporal = await window.DeepGuard.videoModel.analyzeVideoTemporal(frames, microPairs);
       }
 
