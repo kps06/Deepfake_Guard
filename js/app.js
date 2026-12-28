@@ -460,29 +460,45 @@
       state.meta = meta;
 
       const frames = [];
+      const microPairs = [];
+      const seekTo = (sec) => new Promise((resolve) => {
+        const onSeeked = () => { cleanup(); resolve(); };
+        const timer = setTimeout(() => { cleanup(); resolve(); }, 4000);
+        function cleanup() { clearTimeout(timer); video.removeEventListener('seeked', onSeeked); }
+        video.addEventListener('seeked', onSeeked);
+        video.currentTime = sec;
+      });
+
       for (let i = 0; i < count; i++) {
         const t = Math.min(Math.max(0, duration * ((i + 0.5) / count)), Math.max(0, duration - 0.05));
-        setProgress(i / count, `Analyzing frame ${i + 1} of ${count} (${t.toFixed(2)}s) locally…`);
+        setProgress(i / (count + 1), `Analyzing frame ${i + 1} of ${count} (${t.toFixed(2)}s)…`);
 
-        await new Promise((resolve) => {
-          const onSeeked = () => { cleanup(); resolve(); };
-          const timer = setTimeout(() => { cleanup(); resolve(); }, 4000);
-          function cleanup() { clearTimeout(timer); video.removeEventListener('seeked', onSeeked); }
-          video.addEventListener('seeked', onSeeked);
-          video.currentTime = t;
-        });
-
+        await seekTo(t);
         const work = F.createWorkingCanvas(video, video.videoWidth, video.videoHeight, 768);
         const forensics = await F.analyzeCanvas(work.canvas, { elaQuality: state.elaQuality, elaGain: state.elaGain }, meta);
         forensics.isVideoFrame = true;
         const verdict = await AI.classifyCanvas(work.canvas, MODEL_MODE, null, forensics);
         forensics.verdict = verdict;
 
+        // Grab a short-delta (+0.25s) micro-pair on up to 3 frames for Temporal Video Model
+        if (i % 2 === 0 && t + 0.25 < duration - 0.05 && microPairs.length < 3) {
+          await seekTo(t + 0.25);
+          const pairWork = F.createWorkingCanvas(video, video.videoWidth, video.videoHeight, 640);
+          microPairs.push({ a: work.canvas, b: pairWork.canvas });
+        }
+
         const thumb = document.createElement('canvas');
         thumb.width = 224; thumb.height = Math.round((224 * work.height) / work.width);
         thumb.getContext('2d').drawImage(work.canvas, 0, 0, thumb.width, thumb.height);
 
         frames.push({ index: i + 1, timestamp: Number(t.toFixed(2)), canvas: work.canvas, thumbUrl: thumb.toDataURL('image/jpeg', 0.72), metrics: forensics, verdict });
+      }
+
+      // Run Dedicated Temporal Video Model (MediaPipe 478 3D Landmarks + Inter-Frame Flicker)
+      let temporal = null;
+      if (window.DeepGuard.videoModel) {
+        setProgress(0.92, 'Running Temporal 3D Face-Landmark Video Model…');
+        temporal = await window.DeepGuard.videoModel.analyzeVideoTemporal(frames, microPairs);
       }
 
       const counts = { real: 0, deepfake: 0, ai: 0 };
@@ -499,28 +515,46 @@
         sumA += f.verdict.probs.ai;
       });
       const kLen = topK.length;
-      const pR = Math.round(sumR / kLen);
-      const pD = Math.round(sumD / kLen);
-      const pA = Math.max(0, 100 - pR - pD);
+      const frameFakeAvg = (sumD + sumA) / kLen / 100;
+      const tFake = temporal ? temporal.temporalFakeProb : 0;
+
+      // Blend spatial per-frame ViT probability with Temporal Video Model probability
+      const combinedFake = Math.min(0.99, temporal ? Math.max(frameFakeAvg, 0.55 * frameFakeAvg + 0.45 * tFake) : frameFakeAvg);
+      const pR = Math.round((1 - combinedFake) * 100);
+      const totalFakePct = 100 - pR;
+      const deepShare = (sumD + sumA) > 0 ? sumD / (sumD + sumA) : 0.5;
+      const pD = Math.round(totalFakePct * deepShare);
+      const pA = Math.max(0, totalFakePct - pD);
 
       let key = 'real', label = 'REAL', confidence = pR;
-      let summary = `Across ${n} sampled frames, ${counts.real} scored Real with consistent facial & pixel signatures.`;
+      let summary = `Across ${n} frames + 3D landmark tracking, ${counts.real} scored Real with consistent temporal geometry.`;
 
       const fakeFrames = counts.deepfake + counts.ai;
-      if (fakeFrames >= Math.max(2, Math.ceil(n * 0.3)) || (pD + pA) >= 46) {
-        if (counts.deepfake >= counts.ai && pD >= pA) {
-          key = 'deepfake'; label = 'DEEPFAKE'; confidence = Math.max(pD, pD + pA);
-          summary = `Flagged ${fakeFrames} of ${n} frames (${topK.length} peak frames avg ${pD + pA}% synthetic/manipulated) — consistent with a deepfake video.`;
+      if (fakeFrames >= Math.max(2, Math.ceil(n * 0.3)) || totalFakePct >= 46 || tFake >= 0.54) {
+        if (pD >= pA) {
+          key = 'deepfake'; label = 'DEEPFAKE'; confidence = Math.max(pD, totalFakePct);
+          summary = `Temporal & ViT video models flagged manipulation (${totalFakePct}% synthetic/manipulated across ${n} frames) — consistent with a deepfake video.`;
         } else {
-          key = 'ai'; label = 'AI-GENERATED'; confidence = Math.max(pA, pD + pA);
-          summary = `Flagged ${fakeFrames} of ${n} frames (${topK.length} peak frames avg ${pD + pA}% synthetic) — consistent with an AI-generated video.`;
+          key = 'ai'; label = 'AI-GENERATED'; confidence = Math.max(pA, totalFakePct);
+          summary = `Temporal & ViT video models flagged synthetic generation (${totalFakePct}% synthetic across ${n} frames) — consistent with an AI-generated video.`;
         }
+      }
+
+      const details = [
+        { model: `Spatial ViT Avg (${n} frames)`, probs: { real: Math.round((1 - frameFakeAvg) * 100), deepfake: Math.round(sumD / kLen), ai: Math.round(sumA / kLen) }, note: `Frame votes — ${counts.real} Real · ${counts.deepfake} Deepfake · ${counts.ai} AI-Generated` },
+      ];
+      if (temporal) {
+        details.push({
+          model: 'Temporal Video Model (478-pt 3D Landmarks)',
+          probs: { real: Math.round((1 - tFake) * 100), deepfake: Math.round(tFake * 50), ai: Math.round(tFake * 50) },
+          note: temporal.notes.join(' · '),
+        });
       }
 
       const overallVerdict = {
         key, label, confidence, summary, probs: { real: pR, deepfake: pD, ai: pA },
-        engine: AI.MODELS[MODEL_MODE].name, isNeural: true,
-        details: [{ model: `Video Avg (${n} frames)`, probs: { real: pR, deepfake: pD, ai: pA }, note: `Frame votes — ${counts.real} Real · ${counts.deepfake} Deepfake · ${counts.ai} AI-Generated` }],
+        engine: 'Dual-FP32 ViT + Temporal 3D Landmark Video Model', isNeural: true,
+        details,
       };
 
       state.videoResult = { duration: Number(duration.toFixed(2)), width: video.videoWidth, height: video.videoHeight, frames, counts, overallVerdict };
