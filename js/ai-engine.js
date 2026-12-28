@@ -366,5 +366,149 @@
     };
   }
 
-  DeepGuard.ai = { MODELS, loadModel, isLoaded, classifyCanvas };
+  DeepGuard.ai = {
+    MODELS,
+    loadModel,
+    isLoaded,
+    classifyCanvas,
+    getCloudConfig,
+    setCloudConfig,
+    isCloudConfigured,
+    classifyCloud,
+  };
+
+  /* =====================================================================
+     Cloud AI Mode (Sightengine genai + deepfake via Proxy or Direct Keys)
+     ===================================================================== */
+  const CLOUD_STORAGE_KEY = 'deepguard_cloud_cfg_v1';
+
+  function getCloudConfig() {
+    try {
+      const raw = localStorage.getItem(CLOUD_STORAGE_KEY);
+      if (raw) return JSON.parse(raw);
+    } catch (_) { /* ignore */ }
+    return { proxyUrl: '', apiUser: '', apiSecret: '' };
+  }
+
+  function setCloudConfig(cfg) {
+    const clean = {
+      proxyUrl: (cfg.proxyUrl || '').trim().replace(/\/+$/, ''),
+      apiUser: (cfg.apiUser || '').trim(),
+      apiSecret: (cfg.apiSecret || '').trim(),
+    };
+    localStorage.setItem(CLOUD_STORAGE_KEY, JSON.stringify(clean));
+    return clean;
+  }
+
+  function isCloudConfigured() {
+    const c = getCloudConfig();
+    return Boolean(c.proxyUrl || (c.apiUser && c.apiSecret));
+  }
+
+  function mapSightengineScores(aiScore, dfScore, sourceLabel, extraNote) {
+    const ai = Math.max(0, Math.min(1, Number(aiScore) || 0));
+    const df = Math.max(0, Math.min(1, Number(dfScore) || 0));
+    const fakeProb = Math.max(ai, df);
+    const realProb = Math.max(0, 1 - fakeProb);
+
+    const realPct = Math.round(realProb * 100);
+    const fakePct = 100 - realPct;
+
+    let aiPct = 0, deepPct = 0;
+    if (ai + df > 0) {
+      aiPct = Math.round(fakePct * (ai / (ai + df)));
+      deepPct = fakePct - aiPct;
+    }
+    const probs = { real: realPct, deepfake: deepPct, ai: aiPct };
+
+    let key = 'real', label = 'REAL', confidence = realPct;
+    let summary = `Cloud AI (Sightengine) classifies this media as authentic Real (${realPct}% Real).`;
+
+    if (fakeProb >= 0.50) {
+      if (df >= ai) {
+        key = 'deepfake'; label = 'DEEPFAKE'; confidence = Math.round(df * 100);
+        summary = `Cloud AI (Sightengine) detected face manipulation / deepfake (${confidence}% deepfake score).`;
+      } else {
+        key = 'ai'; label = 'AI-GENERATED'; confidence = Math.round(ai * 100);
+        summary = `Cloud AI (Sightengine) detected AI-generated synthesis (${confidence}% AI score).`;
+      }
+    }
+
+    return {
+      key,
+      label,
+      confidence,
+      summary,
+      probs,
+      engine: `Cloud AI (${sourceLabel})`,
+      isNeural: true,
+      isCloud: true,
+      details: [{
+        model: 'Sightengine Cloud (genai + deepfake)',
+        probs,
+        note: extraNote || `AI-Generated: ${(ai * 100).toFixed(1)}% · Deepfake: ${(df * 100).toFixed(1)}% · Real: ${(realProb * 100).toFixed(1)}%`,
+      }],
+    };
+  }
+
+  async function classifyCloud(file, kind) {
+    const cfg = getCloudConfig();
+    if (!isCloudConfigured()) {
+      throw new Error('Cloud AI is not configured.');
+    }
+
+    const form = new FormData();
+    form.append('media', file);
+
+    let url = '';
+    if (cfg.proxyUrl) {
+      url = cfg.proxyUrl;
+      form.append('kind', kind === 'video' ? 'video' : 'image');
+    } else {
+      url = kind === 'video'
+        ? 'https://api.sightengine.com/1.0/video/check-sync.json'
+        : 'https://api.sightengine.com/1.0/check.json';
+      form.append('models', 'genai,deepfake');
+      form.append('api_user', cfg.apiUser);
+      form.append('api_secret', cfg.apiSecret);
+    }
+
+    const res = await fetch(url, { method: 'POST', body: form });
+    const data = await res.json();
+    if (!res.ok || data.status === 'failure') {
+      const msg = (data && data.error && data.error.message) || data.error || `HTTP ${res.status}`;
+      throw new Error(msg);
+    }
+
+    if (kind === 'video') {
+      const frames = (data.data && data.data.frames) || [];
+      if (!frames.length) {
+        throw new Error('Cloud video response contained no frames.');
+      }
+      let maxAi = 0, maxDf = 0;
+      const frameScores = frames.map((fr, idx) => {
+        const t = fr.type || {};
+        const ai = Number(t.ai_generated) || 0;
+        const df = Number(t.deepfake) || 0;
+        if (ai > maxAi) maxAi = ai;
+        if (df > maxDf) maxDf = df;
+        return { frame: fr.frame_number || idx + 1, timestamp: fr.timestamp || 0, ai, df };
+      });
+      // Peak-aware aggregation across video frames
+      const ranked = frameScores.slice().sort((a, b) => Math.max(b.ai, b.df) - Math.max(a.ai, a.df));
+      const topK = ranked.slice(0, Math.max(1, Math.ceil(ranked.length * 0.4)));
+      const avgTopAi = topK.reduce((s, x) => s + x.ai, 0) / topK.length;
+      const avgTopDf = topK.reduce((s, x) => s + x.df, 0) / topK.length;
+
+      return mapSightengineScores(
+        Math.max(avgTopAi, maxAi * 0.9),
+        Math.max(avgTopDf, maxDf * 0.9),
+        'Sightengine Video',
+        `Analyzed ${frames.length} video frames · Peak AI: ${(maxAi * 100).toFixed(1)}% · Peak Deepfake: ${(maxDf * 100).toFixed(1)}%`
+      );
+    }
+
+    const t = data.type || {};
+    return mapSightengineScores(t.ai_generated, t.deepfake, 'Sightengine Image');
+  }
 })(window);
