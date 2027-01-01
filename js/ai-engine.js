@@ -12,6 +12,10 @@
    3. DeepFake-Detector-v2 FP32 (343.4 MB)
       - ViT-Base patch16 (92.12% precision)
       - 224x224 0.5-norm · id2label: {'0': 'Realism', '1': 'Deepfake'}
+   4. Deepfake-Detection-Exp-02-22 FP32 (350.0 MB)
+      - ViT-Base patch32 (different patch scale for broader artifacts)
+      - 224x224 0.5-norm · id2label: {'0': 'Deepfake', '1': 'Real'}
+   Total: ~1.13 GB (with safe fallback on low-RAM mobile devices)
    ===================================================================== */
 
 (function (global) {
@@ -26,6 +30,7 @@
   const HF_CF_URL = 'https://huggingface.co/buildborderless/CommunityForensics-DeepfakeDet-ViT/resolve/main/onnx/model.onnx';
   const HF_SMOGY_URL = 'https://huggingface.co/onnx-community/SMOGY-Ai-images-detector-ONNX/resolve/main/onnx/model.onnx';
   const HF_DFV2_URL = 'https://huggingface.co/onnx-community/Deep-Fake-Detector-v2-Model-ONNX/resolve/main/onnx/model.onnx';
+  const HF_EXP22_URL = 'https://huggingface.co/prithivMLmods/Deepfake-Detection-Exp-02-22-ONNX/resolve/main/onnx/model.onnx';
   const CACHE_NAME = 'deepguard-fp32-1gb-v1';
 
   const CLIP_MEAN = [0.48145466, 0.4578275, 0.40821073];
@@ -46,6 +51,7 @@
   let cfSession = null;
   let smogySession = null;
   let dfv2Session = null;
+  let exp22Session = null;
   let loadPromise = null;
 
   function loadScriptOnce(src) {
@@ -153,30 +159,41 @@
 
         // 1. Primary: CommunityForensics v1.1 FP32 (87.4 MB)
         if (!cfSession) {
-          const cfBuf = await getCachedOrFetch(LOCAL_CF_URL, HF_CF_URL, 'Part 1/3', 87442080, 0.03, 0.14, onProgress);
-          if (onProgress) onProgress({ phase: 'init', pct: 0.18, text: 'Preparing detector…' });
+          const cfBuf = await getCachedOrFetch(LOCAL_CF_URL, HF_CF_URL, 'Part 1/4', 87442080, 0.03, 0.10, onProgress);
+          if (onProgress) onProgress({ phase: 'init', pct: 0.14, text: 'Preparing detector…' });
           cfSession = await ort.InferenceSession.create(cfBuf, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
         }
 
-        // 2. SMOGY AI Detector FP32 (352.0 MB) — graceful fallback if low-RAM device
+        // 2. SMOGY AI Detector FP32 (352.0 MB) — Swin architecture
         if (!smogySession) {
           try {
-            const smBuf = await getCachedOrFetch(null, HF_SMOGY_URL, 'Part 2/3', 352000000, 0.20, 0.38, onProgress);
-            if (onProgress) onProgress({ phase: 'init', pct: 0.59, text: 'Preparing detector…' });
+            const smBuf = await getCachedOrFetch(null, HF_SMOGY_URL, 'Part 2/4', 352000000, 0.15, 0.27, onProgress);
+            if (onProgress) onProgress({ phase: 'init', pct: 0.43, text: 'Preparing detector…' });
             smogySession = await ort.InferenceSession.create(smBuf, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
           } catch (smErr) {
-            console.warn('SMOGY FP32 skipped (device memory/network):', smErr.message);
+            console.warn('Part 2 skipped (device memory/network):', smErr.message);
           }
         }
 
-        // 3. DeepFake-Detector-v2 FP32 (343.4 MB) — graceful fallback if low-RAM device
+        // 3. DeepFake-Detector-v2 FP32 (343.4 MB) — ViT-Base patch16
         if (!dfv2Session) {
           try {
-            const dfBuf = await getCachedOrFetch(null, HF_DFV2_URL, 'Part 3/3', 343400000, 0.60, 0.36, onProgress);
-            if (onProgress) onProgress({ phase: 'init', pct: 0.97, text: 'Finalizing detector…' });
+            const dfBuf = await getCachedOrFetch(null, HF_DFV2_URL, 'Part 3/4', 343400000, 0.44, 0.26, onProgress);
+            if (onProgress) onProgress({ phase: 'init', pct: 0.71, text: 'Preparing detector…' });
             dfv2Session = await ort.InferenceSession.create(dfBuf, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
           } catch (dfErr) {
-            console.warn('DeepFake-v2 FP32 skipped (device memory/network):', dfErr.message);
+            console.warn('Part 3 skipped (device memory/network):', dfErr.message);
+          }
+        }
+
+        // 4. Deepfake-Detection-Exp-02-22 FP32 (350.0 MB) — ViT-Base patch32
+        if (!exp22Session) {
+          try {
+            const e22Buf = await getCachedOrFetch(null, HF_EXP22_URL, 'Part 4/4', 350000000, 0.72, 0.25, onProgress);
+            if (onProgress) onProgress({ phase: 'init', pct: 0.98, text: 'Finalizing detector…' });
+            exp22Session = await ort.InferenceSession.create(e22Buf, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
+          } catch (e22Err) {
+            console.warn('Part 4 skipped (device memory/network):', e22Err.message);
           }
         }
 
@@ -298,6 +315,14 @@
     return { deepfakeProb: softmax2(Number(out[0]), Number(out[1]), 1) };
   }
 
+  async function runExp22(ort, inputData) {
+    const tensor = new ort.Tensor('float32', inputData, [1, 3, 224, 224]);
+    const results = await exp22Session.run({ [exp22Session.inputNames[0]]: tensor });
+    const out = results[exp22Session.outputNames[0]].data;
+    // id2label: {'0': 'Deepfake', '1': 'Real'}
+    return { deepfakeProb: softmax2(Number(out[0]), Number(out[1]), 0) };
+  }
+
   async function classifyCanvas(source, _mode, onProgress, forensicsHint) {
     await loadModel(_mode, onProgress);
     const ort = await ensureOrt();
@@ -360,12 +385,31 @@
       }
     }
 
-    // Weighted Consensus Fusion (prevents 1 model's false-positive from overriding 2 models saying REAL):
-    // Weights: CommunityForensics (0.45, lowest FP) + SMOGY (0.35) + DeepFake-v2 (0.20)
-    let wSum = 0.45;
-    let fakeWeighted = 0.45 * cfFake;
-    if (smAI !== null) { wSum += 0.35; fakeWeighted += 0.35 * smAI; }
-    if (df2Fake !== null) { wSum += 0.20; fakeWeighted += 0.20 * df2Fake; }
+    // 4. Deepfake-Detection-Exp-02-22 FP32 (350 MB, patch32) — center + primary face
+    let exp22Fake = null;
+    if (exp22Session) {
+      const e1 = await runExp22(ort, buildCropTensor(source, 'center', null, 224, HALF_NORM, HALF_NORM, false));
+      exp22Fake = e1.deepfakeProb;
+      if (faceBoxes.length > 0 && forensicsHint.width && forensicsHint.height) {
+        const sx = sw / forensicsHint.width;
+        const sy = sh / forensicsHint.height;
+        const maxE = Math.min(4, faceBoxes.length);
+        for (let i = 0; i < maxE; i++) {
+          const b = faceBoxes[i];
+          const scaledBox = { x: b.x * sx, y: b.y * sy, width: b.width * sx, height: b.height * sy };
+          const ef = await runExp22(ort, buildCropTensor(source, 'box', scaledBox, 224, HALF_NORM, HALF_NORM, false, 1.4));
+          if (ef.deepfakeProb > exp22Fake) exp22Fake = ef.deepfakeProb;
+        }
+      }
+    }
+
+    // Weighted Consensus Fusion across up to 4 diverse FP32 models (~1.13 GB):
+    // Weights: CommunityForensics (0.40) + SMOGY Swin (0.28) + DF-v2 p16 (0.16) + Exp-02-22 p32 (0.16)
+    let wSum = 0.40;
+    let fakeWeighted = 0.40 * cfFake;
+    if (smAI !== null) { wSum += 0.28; fakeWeighted += 0.28 * smAI; }
+    if (df2Fake !== null) { wSum += 0.16; fakeWeighted += 0.16 * df2Fake; }
+    if (exp22Fake !== null) { wSum += 0.16; fakeWeighted += 0.16 * exp22Fake; }
 
     let fakeProb = fakeWeighted / wSum;
 
@@ -373,21 +417,20 @@
     const activeScores = [cfFake];
     if (smAI !== null) activeScores.push(smAI);
     if (df2Fake !== null) activeScores.push(df2Fake);
+    if (exp22Fake !== null) activeScores.push(exp22Fake);
     const agreeingFake = activeScores.filter((s) => s >= 0.50).length;
     const maxScore = Math.max(...activeScores);
-    if (agreeingFake >= 2) {
-      fakeProb = Math.max(fakeProb, 0.55);
-    } else if (maxScore >= 0.88 && fakeProb >= 0.40) {
+    if (agreeingFake >= 2 && fakeProb >= 0.42) {
+      fakeProb = Math.max(fakeProb, 0.54);
+    } else if (maxScore >= 0.88 && fakeProb >= 0.42) {
       fakeProb = Math.max(fakeProb, maxScore * 0.78);
     }
 
     const realPct = Math.round((1 - fakeProb) * 100);
     const fakePct = 100 - realPct;
 
-    // Separate DEEPFAKE (face/manipulation) vs AI-GENERATED (full synthetic render):
-    // When faces are detected and face-manipulation models (CF-v1.1 / DF-v2) flag >= 0.44,
-    // classify as DEEPFAKE unless SMOGY AI is overwhelmingly higher (+0.25) with low CF/DF2.
-    const faceManipScore = Math.max(cfFake, df2Fake || 0);
+    // Separate DEEPFAKE (face/manipulation) vs AI-GENERATED (full synthetic render)
+    const faceManipScore = Math.max(cfFake, df2Fake || 0, exp22Fake || 0);
     let aiShare = 0.5;
     if (faceBoxes.length > 0 && faceManipScore >= 0.44) {
       aiShare = (smAI !== null && smAI >= faceManipScore + 0.28 && cfFake < 0.44) ? 0.72 : 0.24;
@@ -435,13 +478,20 @@
       details.push({
         model: 'DeepFake-Detector-v2 FP32',
         probs: { real: Math.round((1 - df2Fake) * 100), deepfake: Math.round(df2Fake * 100), ai: 0 },
-        note: `343 MB Face-Swap ViT · Deepfake ${(df2Fake * 100).toFixed(1)}% / Realism ${((1 - df2Fake) * 100).toFixed(1)}%`,
+        note: `343 MB Face-Swap ViT-p16 · Deepfake ${(df2Fake * 100).toFixed(1)}% / Realism ${((1 - df2Fake) * 100).toFixed(1)}%`,
+      });
+    }
+    if (exp22Fake !== null) {
+      details.push({
+        model: 'Deepfake-Exp-02-22 FP32',
+        probs: { real: Math.round((1 - exp22Fake) * 100), deepfake: Math.round(exp22Fake * 100), ai: 0 },
+        note: `350 MB Face-Swap ViT-p32 · Deepfake ${(exp22Fake * 100).toFixed(1)}% / Real ${((1 - exp22Fake) * 100).toFixed(1)}%`,
       });
     }
 
     return {
       key, label, confidence, summary, probs,
-      engine: `${activeScores.length}-Model FP32 Ensemble (783 MB)`,
+      engine: `${activeScores.length}-Model FP32 Ensemble (~1.13 GB)`,
       isNeural: true,
       details,
     };
