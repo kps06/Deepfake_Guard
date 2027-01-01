@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/styles.css?v=21" />
+  <link rel="stylesheet" href="css/styles.css?v=22" />
 </head>
 <body>
 
@@ -294,8 +294,8 @@
               <select id="videoFrameCount" style="background:var(--bg-subtle);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px 9px">
                 <option value="6">6 frames</option>
                 <option value="10">10 frames</option>
-                <option value="16">16 frames</option>
-                <option value="20" selected>20 frames (max)</option>
+                <option value="16" selected>16 frames (default)</option>
+                <option value="20">20 frames (max)</option>
               </select>
             </div>
           </div>
@@ -363,7 +363,7 @@
           <article class="info-card reveal reveal-delay-2">
             <div class="info-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg></div>
             <h3>3. Temporal Video Tracking</h3>
-            <p>Videos are sampled uniformly across up to 20 timestamped frames plus short-interval micro-pairs to catch 3D facial landmark drift, eye asymmetry shifts, and edge flicker.</p>
+            <p>Videos are sampled uniformly across 16 timestamped frames plus short-interval micro-pairs to catch 3D facial landmark drift, eye asymmetry shifts, and edge flicker.</p>
           </article>
           <article class="info-card reveal reveal-delay-3">
             <div class="info-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg></div>
@@ -501,10 +501,10 @@
   <div class="chart-tooltip" id="chartTooltip" role="tooltip"></div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="js/forensics.js?v=21"></script>
-  <script src="js/ai-engine.js?v=21"></script>
-  <script src="js/video-engine.js?v=21"></script>
-  <script src="js/charts.js?v=21"></script>
-  <script src="js/app.js?v=21"></script>
+  <script src="js/forensics.js?v=22"></script>
+  <script src="js/ai-engine.js?v=22"></script>
+  <script src="js/video-engine.js?v=22"></script>
+  <script src="js/charts.js?v=22"></script>
+  <script src="js/app.js?v=22"></script>
 </body>
 </html>
