@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/styles.css?v=23" />
+  <link rel="stylesheet" href="css/styles.css?v=24" />
 </head>
 <body>
 
@@ -387,22 +387,22 @@
           <article class="info-card reveal">
             <h3>CommunityForensics v1.1</h3>
             <p>A ViT-Small architecture trained on <strong>2.7M+ samples across 4,803 generators</strong>. Analyzes center, flipped (TTA), and multi-scale face crops at 384×384 with CLIP normalization to detect synthetic edits with a low false-positive rate.</p>
-            <div class="model-meta"><span class="model-chip">87.4 MB FP32</span><span class="model-chip">384×384</span><span class="model-chip">Weight: 40%</span></div>
+            <div class="model-meta"><span class="model-chip">87.4 MB FP32</span><span class="model-chip">384×384</span><span class="model-chip">Weight: 52%</span></div>
           </article>
           <article class="info-card reveal reveal-delay-1">
             <h3>SMOGY AI-Images Detector</h3>
             <p>A <strong>Swin Transformer</strong> fine-tuned on 50,000+ paired AI-generated and real photographs (including diffusion and style-transfer imagery). Excels at distinguishing fully AI-generated scenes from human-captured photos.</p>
-            <div class="model-meta"><span class="model-chip">352 MB FP32</span><span class="model-chip">Swin</span><span class="model-chip">Weight: 28%</span></div>
+            <div class="model-meta"><span class="model-chip">352 MB FP32</span><span class="model-chip">Swin</span><span class="model-chip">Weight: 34%</span></div>
           </article>
           <article class="info-card reveal reveal-delay-2">
             <h3>DeepFake-Detector-v2</h3>
             <p>A ViT-Base (patch16) specialist trained specifically to separate authentic realism from facial manipulation and face-swap deepfakes. Runs on both the full center frame and up to 4 detected faces per frame.</p>
-            <div class="model-meta"><span class="model-chip">343 MB FP32</span><span class="model-chip">ViT-p16</span><span class="model-chip">Weight: 16%</span></div>
+            <div class="model-meta"><span class="model-chip">343 MB FP32</span><span class="model-chip">ViT-p16</span><span class="model-chip">Weight: 8%</span></div>
           </article>
           <article class="info-card reveal">
             <h3>Deepfake-Exp-02-22</h3>
             <p>A ViT-Base (patch32) deepfake classifier providing a coarser patch scale to cross-verify manipulated facial regions and global composition alongside the patch16 specialist.</p>
-            <div class="model-meta"><span class="model-chip">350 MB FP32</span><span class="model-chip">ViT-p32</span><span class="model-chip">Weight: 16%</span></div>
+            <div class="model-meta"><span class="model-chip">350 MB FP32</span><span class="model-chip">ViT-p32</span><span class="model-chip">Weight: 6%</span></div>
           </article>
           <article class="info-card reveal reveal-delay-1">
             <h3>MediaPipe BlazeFace</h3>
@@ -501,10 +501,10 @@
   <div class="chart-tooltip" id="chartTooltip" role="tooltip"></div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="js/forensics.js?v=23"></script>
-  <script src="js/ai-engine.js?v=23"></script>
-  <script src="js/video-engine.js?v=23"></script>
-  <script src="js/charts.js?v=23"></script>
-  <script src="js/app.js?v=23"></script>
+  <script src="js/forensics.js?v=24"></script>
+  <script src="js/ai-engine.js?v=24"></script>
+  <script src="js/video-engine.js?v=24"></script>
+  <script src="js/charts.js?v=24"></script>
+  <script src="js/app.js?v=24"></script>
 </body>
 </html>
