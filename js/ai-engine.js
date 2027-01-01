@@ -416,12 +416,16 @@
 
     await report(0.96, 'Finalizing verdict…');
 
-    // Weighted Consensus Fusion (prioritizes the two strongest, lowest-FP detectors)
-    let wSum = 0.42;
-    let fakeWeighted = 0.42 * cfFake;
-    if (smAI !== null) { wSum += 0.30; fakeWeighted += 0.30 * smAI; }
-    if (df2Fake !== null) { wSum += 0.14; fakeWeighted += 0.14 * df2Fake; }
-    if (exp22Fake !== null) { wSum += 0.14; fakeWeighted += 0.14 * exp22Fake; }
+    // Weighted Consensus Fusion calibrated by training-data quality (NOT file size!):
+    // - CommunityForensics v1.1 (2.7M samples, CVPR 2025, ~2.1% FP): 0.52
+    // - SMOGY AI (50K+ balanced real/AI Swin): 0.34
+    // - DeepFake-Detector-v2 (smaller face dataset — tie-breaker only): 0.08
+    // - Deepfake-Exp-02-22 (smaller face dataset — tie-breaker only): 0.06
+    let wSum = 0.52;
+    let fakeWeighted = 0.52 * cfFake;
+    if (smAI !== null) { wSum += 0.34; fakeWeighted += 0.34 * smAI; }
+    if (df2Fake !== null) { wSum += 0.08; fakeWeighted += 0.08 * df2Fake; }
+    if (exp22Fake !== null) { wSum += 0.06; fakeWeighted += 0.06 * exp22Fake; }
 
     let fakeProb = fakeWeighted / wSum;
 
@@ -430,9 +434,13 @@
     if (df2Fake !== null) activeScores.push(df2Fake);
     if (exp22Fake !== null) activeScores.push(exp22Fake);
 
-    // Real-photo protection: if both primary detectors agree it's Real (< 0.42), suppress noisy older-model drift
-    if (smAI !== null && cfFake < 0.42 && smAI < 0.42) {
-      fakeProb = Math.min(fakeProb, 0.25);
+    // Strong-Real Consensus Gate:
+    // If both primary high-accuracy models strongly agree REAL, don't let noisy smaller-dataset
+    // face fine-tunes (DF-v2 / Exp-02-22) drag down the verdict with false-positive drift.
+    if (smAI !== null && cfFake < 0.25 && smAI < 0.25) {
+      fakeProb = Math.min(fakeProb, Math.max(cfFake, smAI, 0.03));
+    } else if (smAI !== null && cfFake < 0.42 && smAI < 0.42) {
+      fakeProb = Math.min(fakeProb, 0.22);
     } else {
       const agreeingFake = activeScores.filter((s) => s >= 0.50).length;
       const maxScore = Math.max(...activeScores);
@@ -489,7 +497,7 @@
       details.push({
         model: 'SMOGY AI-Images Detector FP32',
         probs: { real: Math.round((1 - smAI) * 100), deepfake: 0, ai: Math.round(smAI * 100) },
-        note: `352 MB AI-vs-Human ViT · AI ${(smAI * 100).toFixed(1)}% / Human ${((1 - smAI) * 100).toFixed(1)}%`,
+        note: `352 MB AI-vs-Human Swin · AI ${(smAI * 100).toFixed(1)}% / Human ${((1 - smAI) * 100).toFixed(1)}%`,
       });
     }
     if (df2Fake !== null) {
