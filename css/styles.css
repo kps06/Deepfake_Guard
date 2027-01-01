@@ -525,7 +525,7 @@ button, input, select, textarea { font-family: inherit; }
   height: 100%; width: 0%;
   background: linear-gradient(90deg, #dc2626, #f87171);
   border-radius: 999px;
-  transition: width 0.22s ease;
+  transition: none;
 }
 
 .error-banner {
