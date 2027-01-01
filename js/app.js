@@ -749,9 +749,14 @@
       const pR = Math.round((1 - combinedFake) * 100);
       const totalFakePct = 100 - pR;
 
+      // Keep overall DEEPFAKE vs AI-GENERATED consistent with the per-frame verdicts.
+      // Only bias toward DEEPFAKE when frame votes aren't clearly AI-GENERATED.
       const hasAnyFace = frames.some((f) => f.metrics && f.metrics.faces && f.metrics.faces.count > 0);
       let deepShare = (sumD + sumA) > 0 ? sumD / (sumD + sumA) : 0.5;
-      if (hasAnyFace && temporal && (temporal.eyeAsymSwing >= 12 || temporal.geomVariance >= 0.08 || temporal.microFaceFlip > 0)) {
+      if (counts.ai > counts.deepfake && sumA > sumD) {
+        // Frames clearly voted AI-GENERATED — preserve that verdict!
+        deepShare = Math.min(deepShare, 0.32);
+      } else if (hasAnyFace && counts.deepfake >= counts.ai && temporal && (temporal.eyeAsymSwing >= 12 || temporal.geomVariance >= 0.08)) {
         deepShare = Math.max(deepShare, 0.68);
       }
       const pD = Math.round(totalFakePct * deepShare);
