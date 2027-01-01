@@ -781,7 +781,7 @@
 
   /** Video Frame-by-Frame Analyzer with aggregated 3-class overall verdict. */
   async function analyzeVideo(file, maxFrames, elaQuality, elaGain, onProgress) {
-    maxFrames = Math.min(12, Math.max(2, maxFrames || 12));
+    maxFrames = Math.min(20, Math.max(2, maxFrames || 20));
     const url = URL.createObjectURL(file);
     const video = document.createElement('video');
     video.muted = true; video.playsInline = true; video.preload = 'auto'; video.src = url;
