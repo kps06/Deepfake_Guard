@@ -632,7 +632,8 @@
       const ready = await warmupModel();
       if (!ready) return;
 
-      setProgress(0.84, 'Analyzing image & X-ray…');
+      setProgress(0.12, 'Scanning image & X-ray…');
+      await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 16)));
       const forensics = await F.analyzeCanvas(work.canvas, { elaQuality: state.elaQuality, elaGain: state.elaGain }, meta);
       state.activeForensics = forensics;
       const verdict = await AI.classifyCanvas(img, MODEL_MODE, (p) => setProgress(p.pct, p.text), forensics);
@@ -703,7 +704,12 @@
         const work = F.createWorkingCanvas(video, video.videoWidth, video.videoHeight, 768);
         const forensics = await F.analyzeCanvas(work.canvas, { elaQuality: state.elaQuality, elaGain: state.elaGain }, meta);
         forensics.isVideoFrame = true;
-        const verdict = await AI.classifyCanvas(work.canvas, MODEL_MODE, null, forensics);
+        const verdict = await AI.classifyCanvas(
+          work.canvas,
+          MODEL_MODE,
+          (p) => setProgress((i + (p.pct || 0)) / (count + 1), `Analyzing video frame ${i + 1} of ${count}…`),
+          forensics
+        );
         forensics.verdict = verdict;
 
         if (i % 2 === 0 && t + 0.25 < duration - 0.05 && microPairs.length < 3) {
