@@ -323,142 +323,160 @@
     return { deepfakeProb: softmax2(Number(out[0]), Number(out[1]), 0) };
   }
 
+  /** Yield briefly to the browser UI/compositor so the page never freezes and the progress bar paints immediately. */
+  function yieldUI() {
+    return new Promise((resolve) => {
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => setTimeout(resolve, 16));
+      } else {
+        setTimeout(resolve, 20);
+      }
+    });
+  }
+
   async function classifyCanvas(source, _mode, onProgress, forensicsHint) {
     await loadModel(_mode, onProgress);
     const ort = await ensureOrt();
 
+    const report = async (pct, text) => {
+      if (onProgress) onProgress({ phase: 'analyze', pct, text });
+      await yieldUI();
+    };
+
     const sw = source.naturalWidth || source.videoWidth || source.width;
     const sh = source.naturalHeight || source.videoHeight || source.height;
     const faceBoxes = (forensicsHint && forensicsHint.faces && forensicsHint.faces.boxes) ? forensicsHint.faces.boxes : [];
+    const isVideoFrame = Boolean(forensicsHint && forensicsHint.isVideoFrame);
 
-    // 1. CommunityForensics v1.1 FP32 (Center+TTA + up to 4 BlazeFace multi-scale crops)
+    // 1. Primary Model (center + 1 face crop on images, or up to 2 faces on videos — fast & non-freezing)
+    await report(0.22, 'Scanning image details…');
     const cfOrig = await runCF(ort, buildCropTensor(source, 'center', null, 384, CLIP_MEAN, CLIP_STD, false));
-    const cfFlip = await runCF(ort, buildCropTensor(source, 'center', null, 384, CLIP_MEAN, CLIP_STD, true));
-    let cfLogit = (cfOrig.logit + cfFlip.logit) * 0.5;
-    let cfFake = sigmoid(cfLogit);
-    let cropUsed = 'center+TTA';
+    let cfLogit = cfOrig.logit;
+    let cfFake = cfOrig.fakeProb;
+    let cropUsed = 'center';
 
     if (faceBoxes.length > 0 && forensicsHint.width && forensicsHint.height) {
       const sx = sw / forensicsHint.width;
       const sy = sh / forensicsHint.height;
-      const maxFaces = Math.min(4, faceBoxes.length);
+      const maxFaces = isVideoFrame ? Math.min(2, faceBoxes.length) : 1;
       for (let i = 0; i < maxFaces; i++) {
+        await report(0.32 + i * 0.06, 'Inspecting detected face…');
         const b = faceBoxes[i];
         const scaledBox = { x: b.x * sx, y: b.y * sy, width: b.width * sx, height: b.height * sy };
-        for (const mult of [1.25, 1.65]) {
-          const r = await runCF(ort, buildCropTensor(source, 'box', scaledBox, 384, CLIP_MEAN, CLIP_STD, false, mult));
-          if (r.fakeProb > cfFake) { cfFake = r.fakeProb; cfLogit = r.logit; cropUsed = `face-${i + 1} (${mult}×)`; }
-        }
+        const r = await runCF(ort, buildCropTensor(source, 'box', scaledBox, 384, CLIP_MEAN, CLIP_STD, false, 1.4));
+        if (r.fakeProb > cfFake) { cfFake = r.fakeProb; cfLogit = r.logit; cropUsed = `face-${i + 1}`; }
       }
     } else if (sh > sw * 1.15) {
+      await report(0.34, 'Checking portrait region…');
       const u = await runCF(ort, buildCropTensor(source, 'upper', null, 384, CLIP_MEAN, CLIP_STD, false));
       if (u.fakeProb > cfFake) { cfFake = u.fakeProb; cfLogit = u.logit; cropUsed = 'upper-portrait'; }
     }
 
-    // 2. SMOGY AI Detector FP32 (352 MB)
+    // 2. AI-Generated Image Specialist (Swin Transformer — 1 clean pass)
     let smAI = null;
     if (smogySession) {
+      await report(0.54, 'Checking AI-generation patterns…');
       const s1 = await runSmogy(ort, buildCropTensor(source, 'center', null, 224, IMAGENET_MEAN, IMAGENET_STD, false));
-      const s2 = await runSmogy(ort, buildCropTensor(source, 'center', null, 224, IMAGENET_MEAN, IMAGENET_STD, true));
-      smAI = (s1.aiProb + s2.aiProb) * 0.5;
-      if (sh > sw * 1.15) {
-        const su = await runSmogy(ort, buildCropTensor(source, 'upper', null, 224, IMAGENET_MEAN, IMAGENET_STD, false));
-        if (su.aiProb > smAI) smAI = su.aiProb;
-      }
+      smAI = s1.aiProb;
     }
 
-    // 3. DeepFake-Detector-v2 FP32 (343 MB) — inspect center + up to 4 detected faces
+    // 3. Face Manipulation Specialist p16 (1 pass on primary face or center)
     let df2Fake = null;
     if (dfv2Session) {
-      const d1 = await runDFv2(ort, buildCropTensor(source, 'center', null, 224, HALF_NORM, HALF_NORM, false));
-      df2Fake = d1.deepfakeProb;
+      await report(0.72, 'Checking facial manipulation…');
       if (faceBoxes.length > 0 && forensicsHint.width && forensicsHint.height) {
         const sx = sw / forensicsHint.width;
         const sy = sh / forensicsHint.height;
-        const maxDfFaces = Math.min(4, faceBoxes.length);
-        for (let i = 0; i < maxDfFaces; i++) {
-          const b = faceBoxes[i];
-          const scaledBox = { x: b.x * sx, y: b.y * sy, width: b.width * sx, height: b.height * sy };
-          const dfFace = await runDFv2(ort, buildCropTensor(source, 'box', scaledBox, 224, HALF_NORM, HALF_NORM, false, 1.35));
-          if (dfFace.deepfakeProb > df2Fake) df2Fake = dfFace.deepfakeProb;
-        }
+        const b = faceBoxes[0];
+        const scaledBox = { x: b.x * sx, y: b.y * sy, width: b.width * sx, height: b.height * sy };
+        const dfFace = await runDFv2(ort, buildCropTensor(source, 'box', scaledBox, 224, HALF_NORM, HALF_NORM, false, 1.35));
+        df2Fake = dfFace.deepfakeProb;
+      } else {
+        const d1 = await runDFv2(ort, buildCropTensor(source, 'center', null, 224, HALF_NORM, HALF_NORM, false));
+        df2Fake = d1.deepfakeProb;
       }
     }
 
-    // 4. Deepfake-Detection-Exp-02-22 FP32 (350 MB, patch32) — center + primary face
+    // 4. Secondary Manipulation Specialist p32 (1 pass on primary face or center)
     let exp22Fake = null;
     if (exp22Session) {
-      const e1 = await runExp22(ort, buildCropTensor(source, 'center', null, 224, HALF_NORM, HALF_NORM, false));
-      exp22Fake = e1.deepfakeProb;
+      await report(0.88, 'Cross-checking consistency…');
       if (faceBoxes.length > 0 && forensicsHint.width && forensicsHint.height) {
         const sx = sw / forensicsHint.width;
         const sy = sh / forensicsHint.height;
-        const maxE = Math.min(4, faceBoxes.length);
-        for (let i = 0; i < maxE; i++) {
-          const b = faceBoxes[i];
-          const scaledBox = { x: b.x * sx, y: b.y * sy, width: b.width * sx, height: b.height * sy };
-          const ef = await runExp22(ort, buildCropTensor(source, 'box', scaledBox, 224, HALF_NORM, HALF_NORM, false, 1.4));
-          if (ef.deepfakeProb > exp22Fake) exp22Fake = ef.deepfakeProb;
-        }
+        const b = faceBoxes[0];
+        const scaledBox = { x: b.x * sx, y: b.y * sy, width: b.width * sx, height: b.height * sy };
+        const ef = await runExp22(ort, buildCropTensor(source, 'box', scaledBox, 224, HALF_NORM, HALF_NORM, false, 1.4));
+        exp22Fake = ef.deepfakeProb;
+      } else {
+        const e1 = await runExp22(ort, buildCropTensor(source, 'center', null, 224, HALF_NORM, HALF_NORM, false));
+        exp22Fake = e1.deepfakeProb;
       }
     }
 
-    // Weighted Consensus Fusion across up to 4 diverse FP32 models (~1.13 GB):
-    // Weights: CommunityForensics (0.40) + SMOGY Swin (0.28) + DF-v2 p16 (0.16) + Exp-02-22 p32 (0.16)
-    let wSum = 0.40;
-    let fakeWeighted = 0.40 * cfFake;
-    if (smAI !== null) { wSum += 0.28; fakeWeighted += 0.28 * smAI; }
-    if (df2Fake !== null) { wSum += 0.16; fakeWeighted += 0.16 * df2Fake; }
-    if (exp22Fake !== null) { wSum += 0.16; fakeWeighted += 0.16 * exp22Fake; }
+    await report(0.96, 'Finalizing verdict…');
+
+    // Weighted Consensus Fusion (prioritizes the two strongest, lowest-FP detectors)
+    let wSum = 0.42;
+    let fakeWeighted = 0.42 * cfFake;
+    if (smAI !== null) { wSum += 0.30; fakeWeighted += 0.30 * smAI; }
+    if (df2Fake !== null) { wSum += 0.14; fakeWeighted += 0.14 * df2Fake; }
+    if (exp22Fake !== null) { wSum += 0.14; fakeWeighted += 0.14 * exp22Fake; }
 
     let fakeProb = fakeWeighted / wSum;
 
-    // Only boost when at least 2 models agree (>= 0.50), or 1 model is >= 0.88 and average isn't strongly Real
     const activeScores = [cfFake];
     if (smAI !== null) activeScores.push(smAI);
     if (df2Fake !== null) activeScores.push(df2Fake);
     if (exp22Fake !== null) activeScores.push(exp22Fake);
-    const agreeingFake = activeScores.filter((s) => s >= 0.50).length;
-    const maxScore = Math.max(...activeScores);
-    if (agreeingFake >= 2 && fakeProb >= 0.42) {
-      fakeProb = Math.max(fakeProb, 0.54);
-    } else if (maxScore >= 0.88 && fakeProb >= 0.42) {
-      fakeProb = Math.max(fakeProb, maxScore * 0.78);
+
+    // Real-photo protection: if both primary detectors agree it's Real (< 0.42), suppress noisy older-model drift
+    if (smAI !== null && cfFake < 0.42 && smAI < 0.42) {
+      fakeProb = Math.min(fakeProb, 0.25);
+    } else {
+      const agreeingFake = activeScores.filter((s) => s >= 0.50).length;
+      const maxScore = Math.max(...activeScores);
+      if (agreeingFake >= 2 && fakeProb >= 0.42) {
+        fakeProb = Math.max(fakeProb, Math.min(0.96, Math.max(fakeProb, maxScore * 0.88)));
+      }
     }
 
     const realPct = Math.round((1 - fakeProb) * 100);
     const fakePct = 100 - realPct;
 
-    // Separate DEEPFAKE (face/manipulation) vs AI-GENERATED (full synthetic render)
+    // Accurate AI-GENERATED vs DEEPFAKE split:
+    // - If SMOGY (AI-image specialist) strongly flags AI (>= 0.55), label AI-GENERATED even on portraits!
+    // - If face-manipulation detectors flag high while SMOGY says human photo (< 0.50), label DEEPFAKE.
     const faceManipScore = Math.max(cfFake, df2Fake || 0, exp22Fake || 0);
     let aiShare = 0.5;
-    if (faceBoxes.length > 0 && faceManipScore >= 0.44) {
-      aiShare = (smAI !== null && smAI >= faceManipScore + 0.28 && cfFake < 0.44) ? 0.72 : 0.24;
-    } else if (smAI !== null && smAI >= faceManipScore + 0.08) {
-      aiShare = 0.78;
-    } else if (faceBoxes.length > 0 || (df2Fake !== null && df2Fake >= 0.5)) {
-      aiShare = 0.26;
+    if (smAI !== null && smAI >= 0.55 && smAI >= faceManipScore - 0.12) {
+      aiShare = 0.80;
+    } else if (smAI !== null && smAI < 0.50 && faceBoxes.length > 0 && faceManipScore >= 0.50) {
+      aiShare = 0.20;
+    } else if (smAI !== null && smAI > faceManipScore) {
+      aiShare = 0.72;
+    } else if (faceBoxes.length > 0) {
+      aiShare = 0.28;
     } else {
-      aiShare = 0.68;
+      aiShare = 0.70;
     }
 
     const aiPct = Math.round(fakePct * aiShare);
     const deepPct = fakePct - aiPct;
     const probs = { real: realPct, deepfake: deepPct, ai: aiPct };
 
-    const isVideoFrame = Boolean(forensicsHint && forensicsHint.isVideoFrame);
     const threshold = isVideoFrame ? 0.45 : 0.50;
 
     let key = 'real', label = 'REAL', confidence = realPct;
-    let summary = `3-Model FP32 Ensemble classifies this media as authentic Real (${realPct}% Real).`;
+    let summary = `Analysis classifies this media as authentic Real (${realPct}% Real).`;
 
     if (fakeProb >= threshold) {
       if (deepPct >= aiPct) {
         key = 'deepfake'; label = 'DEEPFAKE'; confidence = fakePct;
-        summary = `3-Model FP32 Ensemble flagged manipulation (${fakePct}% fake on ${cropUsed}) consistent with a deepfake.`;
+        summary = `Detected facial manipulation (${fakePct}% fake on ${cropUsed}) consistent with a deepfake.`;
       } else {
         key = 'ai'; label = 'AI-GENERATED'; confidence = fakePct;
-        summary = `3-Model FP32 Ensemble flagged synthetic generation (${fakePct}% synthetic) consistent with AI-generated media.`;
+        summary = `Detected synthetic generation (${fakePct}% AI) consistent with AI-generated media.`;
       }
     }
 
