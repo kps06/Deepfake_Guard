@@ -46,7 +46,7 @@
     selectedFrameIdx: 0,
     videoSortKey: 'index',
     videoSortAsc: true,
-    maxVideoFrames: 10,
+    maxVideoFrames: 20,
     authMode: 'signin',
     busy: false,
   };
