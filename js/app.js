@@ -1,7 +1,15 @@
 /* =====================================================================
-   DeepGuard AI — Real Neural Detector Controller (Zero Config)
-   Always runs Dual-Engine (CommunityForensics v1.1 FP32 + SMOGY AI)
-   automatically in the browser, plus renders live visual examples.
+   DeepGuard AI — Main Application Controller (v18)
+   Features:
+     - Zero paper references, professional UI
+     - Red & Black (dark) / Red & White (light) theme switcher
+     - Image / Video mode buttons + Two-column Upload & Live Preview
+     - Dedicated "Detect Deepfake / AI / Real" action button
+     - Clean loading bar (no model names shown)
+     - Multi-face detection & 10-frame uniform video sampling
+     - Persistent Detection History (localStorage, per-user scoped)
+     - Local Sign In / Create Account / Sign Out modal (SHA-256)
+     - Smooth scroll-reveal animations (IntersectionObserver)
    ===================================================================== */
 
 (function () {
@@ -12,10 +20,16 @@
   const Charts = window.DeepGuard.charts;
 
   const MODEL_MODE = 'cf_smogy';
+  const USERS_KEY = 'deepguard_users_v1';
+  const SESSION_KEY = 'deepguard_session_v1';
+  const HISTORY_PREFIX = 'deepguard_history_v1_';
 
   const state = {
-    mode: 'idle',
+    mediaMode: 'image',      // 'image' | 'video'
+    pendingFile: null,
+    pendingUrl: null,
     lastFile: null,
+    mode: 'idle',
     sourceCanvas: null,
     activeCanvas: null,
     activeForensics: null,
@@ -33,7 +47,7 @@
     videoSortKey: 'index',
     videoSortAsc: true,
     maxVideoFrames: 10,
-    paperChartMode: 'sharpness',
+    authMode: 'signin',
     busy: false,
   };
 
@@ -42,8 +56,17 @@
 
   function cacheDom() {
     [
+      'mainNav', 'mobileMenuBtn', 'themeToggle',
       'modelStatusPill', 'modelStatusDot', 'modelStatusText',
-      'dropzone', 'fileInput',
+      'authOpenBtn', 'userMenuBtn', 'userNameLabel',
+      'loginModal', 'closeLoginModalBtn', 'authModalTitle', 'tabSignIn', 'tabSignUp',
+      'authForm', 'authNameField', 'authName', 'authEmail', 'authPassword', 'authMsg', 'authSubmitBtn',
+      'authSignedInBox', 'signedInEmail', 'signOutBtn',
+      'modeImageBtn', 'modeVideoBtn',
+      'uploadTitle', 'uploadTag', 'dropzone', 'fileInput', 'dropzoneHeading', 'formatChips',
+      'selectedFileBar', 'selectedFileName', 'clearFileBtn',
+      'previewTitle', 'previewDims', 'previewStage', 'previewEmpty', 'imagePreviewEl', 'videoPreviewEl',
+      'detectBtn',
       'progressBox', 'progressText', 'progressFill', 'progressPct',
       'errorBanner', 'errorText', 'retryModelBtn',
       'resultsWorkspace', 'verdictCard', 'verdictIcon', 'verdictEyebrow',
@@ -55,9 +78,7 @@
       'neuralDetailsList',
       'sigSharp', 'sigSharpSub', 'sigBlocks', 'sigBlocksSub', 'sigEla', 'sigElaSub', 'sigMeta', 'sigMetaSub',
       'videoPanel', 'videoSummary', 'videoFrameCount', 'videoChartBox', 'videoFilmstrip', 'videoTableBody',
-      'paperChartBox', 'paperChartNote', 'refsToggle', 'refsList',
-      'checklistProgressFill', 'checklistProgressText', 'resetChecklistBtn',
-      'evPlatform', 'evAccount', 'evLink', 'evNotes', 'copyEvidenceBtn',
+      'historyGrid', 'historySubtitle', 'clearHistoryBtn',
       'chartTooltip', 'toast',
     ].forEach((id) => { dom[id] = $(id); });
   }
@@ -68,6 +89,12 @@
     dom.toast.classList.add('show');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => dom.toast.classList.remove('show'), 2800);
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, (ch) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    }[ch]));
   }
 
   function setStatus(kind, text) {
@@ -89,21 +116,292 @@
   }
 
   function showError(msg) {
-    if (!msg) {
-      dom.errorBanner.classList.remove('active');
-      return;
-    }
+    if (!msg) { dom.errorBanner.classList.remove('active'); return; }
     dom.errorText.textContent = msg;
     dom.errorBanner.classList.add('active');
   }
 
-  function escapeHtml(s) {
-    return String(s).replace(/[&<>"']/g, (ch) => ({
-      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-    }[ch]));
+  /* ---------------------- Theme (Red/Black ↔ Red/White) ---------------------- */
+  function initTheme() {
+    const saved = localStorage.getItem('deepguard_theme_v2') || 'dark';
+    document.documentElement.setAttribute('data-theme', saved);
+    dom.themeToggle.addEventListener('click', () => {
+      const cur = document.documentElement.getAttribute('data-theme');
+      const next = cur === 'dark' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      localStorage.setItem('deepguard_theme_v2', next);
+      showToast(next === 'light' ? 'Switched to Red & White theme' : 'Switched to Red & Black theme');
+      if (state.videoResult) renderVideoChart();
+    });
   }
 
-  /* ----------------- Warm Up Dual Neural Engine ----------------- */
+  /* ---------------------- Scroll Reveal Animations ---------------------- */
+  function initScrollAnimations() {
+    const items = document.querySelectorAll('.reveal');
+    if (!('IntersectionObserver' in window)) {
+      items.forEach((el) => el.classList.add('in-view'));
+      return;
+    }
+    const obs = new IntersectionObserver((entries) => {
+      entries.forEach((e) => {
+        if (e.isIntersecting) {
+          e.target.classList.add('in-view');
+          obs.unobserve(e.target);
+        }
+      });
+    }, { threshold: 0.12 });
+    items.forEach((el) => obs.observe(el));
+  }
+
+  /* ---------------------- Local Auth (Sign In / Sign Up) ---------------------- */
+  async function sha256(str) {
+    const enc = new TextEncoder().encode(str);
+    const buf = await crypto.subtle.digest('SHA-256', enc);
+    return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  function getUsers() {
+    try { return JSON.parse(localStorage.getItem(USERS_KEY) || '{}'); } catch (_) { return {}; }
+  }
+  function getSession() {
+    try { return JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch (_) { return null; }
+  }
+
+  function refreshAuthUI() {
+    const sess = getSession();
+    if (sess && sess.email) {
+      dom.authOpenBtn.style.display = 'none';
+      dom.userMenuBtn.style.display = 'inline-flex';
+      dom.userNameLabel.textContent = sess.name || sess.email.split('@')[0];
+      dom.historySubtitle.textContent = `Showing scan history for ${sess.email}.`;
+    } else {
+      dom.authOpenBtn.style.display = 'inline-flex';
+      dom.userMenuBtn.style.display = 'none';
+      dom.historySubtitle.textContent = 'Recent scanned images and videos saved locally in your browser.';
+    }
+    renderHistory();
+  }
+
+  function openAuthModal() {
+    const sess = getSession();
+    dom.authMsg.textContent = '';
+    if (sess && sess.email) {
+      dom.authForm.style.display = 'none';
+      dom.authSignedInBox.style.display = 'block';
+      dom.signedInEmail.textContent = sess.email;
+      document.querySelector('.auth-tabs').style.display = 'none';
+    } else {
+      dom.authForm.style.display = 'block';
+      dom.authSignedInBox.style.display = 'none';
+      document.querySelector('.auth-tabs').style.display = 'grid';
+      setAuthTab(state.authMode);
+    }
+    dom.loginModal.hidden = false;
+  }
+
+  function setAuthTab(mode) {
+    state.authMode = mode;
+    dom.tabSignIn.classList.toggle('active', mode === 'signin');
+    dom.tabSignUp.classList.toggle('active', mode === 'signup');
+    dom.authNameField.style.display = mode === 'signup' ? 'flex' : 'none';
+    dom.authSubmitBtn.textContent = mode === 'signup' ? 'Create Account' : 'Sign In';
+    dom.authMsg.textContent = '';
+  }
+
+  function initAuth() {
+    dom.authOpenBtn.addEventListener('click', () => { state.authMode = 'signin'; openAuthModal(); });
+    dom.userMenuBtn.addEventListener('click', openAuthModal);
+    dom.closeLoginModalBtn.addEventListener('click', () => { dom.loginModal.hidden = true; });
+    dom.loginModal.addEventListener('click', (e) => { if (e.target === dom.loginModal) dom.loginModal.hidden = true; });
+    dom.tabSignIn.addEventListener('click', () => setAuthTab('signin'));
+    dom.tabSignUp.addEventListener('click', () => setAuthTab('signup'));
+
+    dom.authForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const email = dom.authEmail.value.trim().toLowerCase();
+      const password = dom.authPassword.value;
+      const name = dom.authName.value.trim();
+
+      if (password.length < 6) {
+        dom.authMsg.textContent = 'Password must be at least 6 characters.';
+        return;
+      }
+      const users = getUsers();
+      const hash = await sha256(password);
+
+      if (state.authMode === 'signup') {
+        if (users[email]) {
+          dom.authMsg.textContent = 'An account with this email already exists.';
+          return;
+        }
+        users[email] = { name: name || email.split('@')[0], hash };
+        localStorage.setItem(USERS_KEY, JSON.stringify(users));
+        localStorage.setItem(SESSION_KEY, JSON.stringify({ email, name: users[email].name }));
+        dom.loginModal.hidden = true;
+        refreshAuthUI();
+        showToast('Account created and signed in!');
+      } else {
+        if (!users[email] || users[email].hash !== hash) {
+          dom.authMsg.textContent = 'Invalid email or password.';
+          return;
+        }
+        localStorage.setItem(SESSION_KEY, JSON.stringify({ email, name: users[email].name }));
+        dom.loginModal.hidden = true;
+        refreshAuthUI();
+        showToast(`Welcome back, ${users[email].name}!`);
+      }
+      dom.authPassword.value = '';
+    });
+
+    dom.signOutBtn.addEventListener('click', () => {
+      localStorage.removeItem(SESSION_KEY);
+      dom.loginModal.hidden = true;
+      refreshAuthUI();
+      showToast('Signed out.');
+    });
+
+    refreshAuthUI();
+  }
+
+  /* ---------------------- Detection History (localStorage) ---------------------- */
+  function historyKey() {
+    const sess = getSession();
+    return HISTORY_PREFIX + (sess && sess.email ? sess.email : 'guest');
+  }
+
+  function loadHistory() {
+    try { return JSON.parse(localStorage.getItem(historyKey()) || '[]'); } catch (_) { return []; }
+  }
+
+  function makeThumbDataUrl(canvas) {
+    try {
+      const tw = 240;
+      const th = Math.max(120, Math.round((tw * canvas.height) / Math.max(1, canvas.width)));
+      const t = document.createElement('canvas');
+      t.width = tw; t.height = th;
+      t.getContext('2d').drawImage(canvas, 0, 0, tw, th);
+      return t.toDataURL('image/jpeg', 0.65);
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function saveToHistory(entry) {
+    const list = loadHistory();
+    list.unshift(entry);
+    const trimmed = list.slice(0, 18); // Keep latest 18 scans
+    try {
+      localStorage.setItem(historyKey(), JSON.stringify(trimmed));
+    } catch (_) {
+      // Storage full: drop oldest thumbnails
+      localStorage.setItem(historyKey(), JSON.stringify(trimmed.slice(0, 8)));
+    }
+    renderHistory();
+  }
+
+  function renderHistory() {
+    const list = loadHistory();
+    if (!list.length) {
+      dom.historyGrid.innerHTML = '<div class="history-empty">No scans yet. Upload an image or video above and click <strong>Detect</strong> to build your history.</div>';
+      return;
+    }
+    dom.historyGrid.innerHTML = list.map((item) => `
+      <div class="history-card">
+        <div class="history-thumb">
+          ${item.thumb ? `<img src="${item.thumb}" alt="${escapeHtml(item.name)}" />` : ''}
+          <span class="history-type">${escapeHtml(item.type)}</span>
+        </div>
+        <div class="history-body">
+          <div class="history-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</div>
+          <div class="history-meta">
+            <span class="v-pill ${item.key}">${escapeHtml(item.label)} · ${item.confidence}%</span>
+            <span class="mono">${escapeHtml(item.time)}</span>
+          </div>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  /* ---------------------- Image / Video Mode Switcher ---------------------- */
+  function setMediaMode(nextMode) {
+    state.mediaMode = nextMode;
+    const isImg = nextMode === 'image';
+    dom.modeImageBtn.classList.toggle('active', isImg);
+    dom.modeImageBtn.setAttribute('aria-selected', isImg ? 'true' : 'false');
+    dom.modeVideoBtn.classList.toggle('active', !isImg);
+    dom.modeVideoBtn.setAttribute('aria-selected', !isImg ? 'true' : 'false');
+
+    dom.uploadTitle.textContent = isImg ? 'Upload Image' : 'Upload Video';
+    dom.uploadTag.textContent = isImg ? 'IMAGE MODE' : 'VIDEO MODE';
+    dom.dropzoneHeading.textContent = isImg
+      ? 'Drop your image here, or click to browse'
+      : 'Drop your video here, or click to browse';
+    dom.fileInput.accept = isImg ? 'image/*' : 'video/*';
+    dom.formatChips.innerHTML = isImg
+      ? '<span class="chip">JPG</span><span class="chip">JPEG</span><span class="chip">PNG</span><span class="chip">WebP</span><span class="chip">BMP</span>'
+      : '<span class="chip">MP4</span><span class="chip">WebM</span><span class="chip">MOV</span><span class="chip">M4V</span>';
+
+    clearPendingFile();
+  }
+
+  function clearPendingFile() {
+    if (state.pendingUrl) {
+      URL.revokeObjectURL(state.pendingUrl);
+      state.pendingUrl = null;
+    }
+    state.pendingFile = null;
+    dom.selectedFileBar.classList.remove('active');
+    dom.imagePreviewEl.style.display = 'none';
+    dom.videoPreviewEl.style.display = 'none';
+    dom.videoPreviewEl.pause();
+    dom.videoPreviewEl.removeAttribute('src');
+    dom.previewEmpty.style.display = 'block';
+    dom.previewDims.textContent = 'WAITING';
+    dom.detectBtn.disabled = true;
+  }
+
+  function stageSelectedFile(file) {
+    if (!file) return;
+    const isVideoFile = file.type.startsWith('video/') || /\.(mp4|webm|mov|ogg|m4v)$/i.test(file.name);
+    const isImageFile = file.type.startsWith('image/') || /\.(jpe?g|png|webp|bmp|gif)$/i.test(file.name);
+
+    if (!isVideoFile && !isImageFile) {
+      showToast('Please select a valid image or video file.');
+      return;
+    }
+
+    // Auto-switch mode tab if user drops the opposite media type
+    if (isVideoFile && state.mediaMode !== 'video') setMediaMode('video');
+    if (isImageFile && state.mediaMode !== 'image') setMediaMode('image');
+
+    clearPendingFile();
+    state.pendingFile = file;
+    const url = URL.createObjectURL(file);
+    state.pendingUrl = url;
+
+    dom.selectedFileName.textContent = `${file.name} (${F.formatBytes(file.size)})`;
+    dom.selectedFileBar.classList.add('active');
+    dom.previewEmpty.style.display = 'none';
+    dom.detectBtn.disabled = false;
+    showError('');
+
+    if (isImageFile) {
+      dom.imagePreviewEl.src = url;
+      dom.imagePreviewEl.style.display = 'block';
+      dom.imagePreviewEl.onload = () => {
+        dom.previewDims.textContent = `${dom.imagePreviewEl.naturalWidth}×${dom.imagePreviewEl.naturalHeight} px`;
+      };
+    } else {
+      dom.videoPreviewEl.src = url;
+      dom.videoPreviewEl.style.display = 'block';
+      dom.videoPreviewEl.onloadedmetadata = () => {
+        const d = isFinite(dom.videoPreviewEl.duration) ? dom.videoPreviewEl.duration.toFixed(1) + 's' : '';
+        dom.previewDims.textContent = `${dom.videoPreviewEl.videoWidth}×${dom.videoPreviewEl.videoHeight} ${d}`;
+      };
+    }
+  }
+
+  /* ---------------------- Engine Warm-Up ---------------------- */
   async function warmupModel() {
     showError('');
     if (AI.isLoaded(MODEL_MODE)) {
@@ -129,7 +427,7 @@
     }
   }
 
-  /* ------------------- Verdict Banner ------------------- */
+  /* ---------------------- Verdict Banner & Forensics ---------------------- */
   const VERDICT_ICONS = {
     real: '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>',
     deepfake: '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
@@ -175,16 +473,12 @@
     const f = state.activeForensics;
     const md = state.meta;
     if (!f) return;
-
     dom.sigSharp.textContent = f.sharpness.variance.toFixed(1);
     dom.sigSharpSub.textContent = f.sharpness.variance < 45 ? 'Soft / blurred' : (f.sharpness.variance >= 200 ? 'Crisp edges' : 'Moderate detail');
-
     dom.sigBlocks.textContent = f.blocks.ratio.toFixed(2) + '×';
     dom.sigBlocksSub.textContent = f.blocks.ratio >= 1.55 ? 'Heavy JPEG grid' : (f.blocks.ratio >= 1.22 ? 'Mild compression' : 'Clean grid');
-
     dom.sigEla.textContent = f.ela.anomalyRatio.toFixed(2) + '×';
     dom.sigElaSub.textContent = `Peak: ${f.ela.peakZone.label}`;
-
     if (md) {
       dom.sigMeta.textContent = md.foundAI.length ? `AI: ${md.foundAI[0]}` :
                                 md.foundEdit.length ? `Edit: ${md.foundEdit[0]}` :
@@ -194,7 +488,7 @@
     }
   }
 
-  /* ------------------ X-ray Split Viewport ------------------ */
+  /* ---------------------- X-ray Viewport ---------------------- */
   function composeCanvas(baseCanvas, f, includeOverlays) {
     const out = document.createElement('canvas');
     out.width = baseCanvas.width; out.height = baseCanvas.height;
@@ -256,8 +550,7 @@
     dom.legendBar.style.display = (state.viewMode === 'split' || state.viewMode === 'heat' || state.viewMode === 'sbs') ? 'flex' : 'none';
 
     if (state.viewMode === 'original' || state.viewMode === 'heat' || state.viewMode === 'raw') {
-      const f = document.createElement('div');
-      f.className = 'stage-frame';
+      const f = document.createElement('div'); f.className = 'stage-frame';
       const target = state.viewMode === 'original' ? orig : state.viewMode === 'heat' ? heat : raw;
       const lbl = state.viewMode === 'original' ? 'Original' : state.viewMode === 'heat' ? 'X-ray Heatmap' : 'X-ray Raw';
       f.append(target, makeLabel(lbl, 'left'));
@@ -266,8 +559,7 @@
     }
 
     if (state.viewMode === 'sbs') {
-      const wrap = document.createElement('div');
-      wrap.className = 'side-by-side-wrap';
+      const wrap = document.createElement('div'); wrap.className = 'side-by-side-wrap';
       const p1 = document.createElement('div'); p1.className = 'sbs-pane'; p1.append(orig, makeLabel('Original', 'left'));
       const p2 = document.createElement('div'); p2.className = 'sbs-pane'; p2.append(heat, makeLabel('X-ray (ELA)', 'left'));
       wrap.append(p1, p2);
@@ -275,29 +567,19 @@
       return;
     }
 
-    const frame = document.createElement('div');
-    frame.className = 'stage-frame split-container';
+    const frame = document.createElement('div'); frame.className = 'stage-frame split-container';
     frame.appendChild(heat);
-    const overlay = document.createElement('div');
-    overlay.className = 'split-overlay';
-    overlay.style.width = state.splitPct + '%';
+    const overlay = document.createElement('div'); overlay.className = 'split-overlay'; overlay.style.width = state.splitPct + '%';
     overlay.appendChild(orig);
-    const divider = document.createElement('div');
-    divider.className = 'split-divider';
-    divider.style.left = state.splitPct + '%';
-    const handle = document.createElement('div');
-    handle.className = 'split-handle';
-    handle.innerHTML = '&#x21C4;';
+    const divider = document.createElement('div'); divider.className = 'split-divider'; divider.style.left = state.splitPct + '%';
+    const handle = document.createElement('div'); handle.className = 'split-handle'; handle.innerHTML = '&#x21C4;';
     divider.appendChild(handle);
     frame.append(overlay, divider, makeLabel('Original', 'left'), makeLabel('X-ray (ELA)', 'right'));
     c.appendChild(frame);
 
     requestAnimationFrame(() => {
       const rect = heat.getBoundingClientRect();
-      if (rect.width > 0) {
-        orig.style.width = rect.width + 'px';
-        orig.style.height = rect.height + 'px';
-      }
+      if (rect.width > 0) { orig.style.width = rect.width + 'px'; orig.style.height = rect.height + 'px'; }
     });
 
     let dragging = false;
@@ -314,78 +596,15 @@
     frame.addEventListener('pointercancel', () => { dragging = false; });
   }
 
-  /* ------------------ Draw Paper Example Illustrations ------------------ */
-  function renderExampleIllustrations() {
-    // 1. Paper Fig. 1: Sharpness drop mini bar chart (860.6 -> 10.9)
-    const c1 = $('exRealCanvas');
-    if (c1) {
-      const ctx = c1.getContext('2d');
-      ctx.fillStyle = '#0c0e11'; ctx.fillRect(0, 0, 380, 160);
-      const bars = [
-        { lbl: 'Orig', val: 860.6, col: '#22c55e' },
-        { lbl: 'JPG50', val: 754.7, col: '#4ade80' },
-        { lbl: 'JPG10', val: 553.1, col: '#f59e0b' },
-        { lbl: 'Resize', val: 113.9, col: '#fb923c' },
-        { lbl: 'Blur', val: 10.9, col: '#ef4444' },
-      ];
-      bars.forEach((b, i) => {
-        const x = 32 + i * 66;
-        const h = Math.max(4, (b.val / 920) * 82);
-        const y = 122 - h;
-        ctx.fillStyle = b.col;
-        ctx.fillRect(x, y, 42, h);
-        ctx.fillStyle = '#e4e4e7'; ctx.font = '600 9.5px JetBrains Mono, monospace';
-        ctx.fillText(String(b.val), x + 2, y - 4);
-        ctx.fillStyle = '#a1a1aa';
-        ctx.fillText(b.lbl, x + 5, 138);
-      });
-    }
-
-    // 2. Paper Fig. 2: Mirrored Head Splice X-ray Boundary
-    const c2 = $('exDeepfakeCanvas');
-    if (c2) {
-      const ctx = c2.getContext('2d');
-      ctx.fillStyle = '#09090d'; ctx.fillRect(0, 0, 380, 160);
-      const glow = ctx.createRadialGradient(190, 74, 12, 190, 74, 62);
-      glow.addColorStop(0, 'rgba(239, 68, 68, 0.7)');
-      glow.addColorStop(0.65, 'rgba(245, 158, 11, 0.25)');
-      glow.addColorStop(1, 'rgba(9, 9, 13, 0)');
-      ctx.fillStyle = glow; ctx.fillRect(0, 0, 380, 160);
-      ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 2; ctx.setLineDash([5, 4]);
-      ctx.beginPath(); ctx.ellipse(190, 74, 38, 46, 0, 0, Math.PI * 2); ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.fillStyle = '#fca5a5'; ctx.font = '600 10.5px JetBrains Mono, monospace';
-      ctx.fillText('FIG. 2: MIRRORED HEAD X-RAY HIGHLIGHT', 24, 142);
-    }
-
-    // 3. Paper Sec. 2.1–2.4: GAN / Diffusion Synthetic Detection
-    const c3 = $('exAICanvas');
-    if (c3) {
-      const ctx = c3.getContext('2d');
-      const g = ctx.createLinearGradient(0, 0, 380, 160);
-      g.addColorStop(0, '#181108'); g.addColorStop(1, '#26140a');
-      ctx.fillStyle = g; ctx.fillRect(0, 0, 380, 160);
-      [26, 46, 66].forEach((r, idx) => {
-        ctx.strokeStyle = `rgba(245, 158, 11, ${0.65 - idx * 0.16})`;
-        ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.arc(190, 72, r, 0, Math.PI * 2); ctx.stroke();
-      });
-      ctx.fillStyle = '#fcd34d'; ctx.font = '600 10.5px JetBrains Mono, monospace';
-      ctx.fillText('GAN / DIFFUSION · DUAL-ViT + HUMAN CHECK', 24, 142);
-    }
-  }
-
-  /* ------------------ Real Image & Video Handlers ------------------ */
-  async function handleFile(file) {
+  /* ---------------------- Run Detection (Image / Video) ---------------------- */
+  async function runDetectionOnFile(file) {
     if (!file || state.busy) return;
     state.lastFile = file;
     showError('');
     if (file.type.startsWith('video/') || /\.(mp4|webm|mov|ogg|m4v)$/i.test(file.name)) {
       await analyzeVideoFile(file);
-    } else if (file.type.startsWith('image/') || /\.(jpe?g|png|webp|bmp|gif)$/i.test(file.name)) {
-      await analyzeImageFile(file);
     } else {
-      showToast('Unsupported format. Please upload an image or video.');
+      await analyzeImageFile(file);
     }
   }
 
@@ -394,6 +613,7 @@
     state.mode = 'image';
     state.videoResult = null;
     state.fileName = file.name;
+    dom.detectBtn.disabled = true;
     dom.videoPanel.classList.remove('active');
     dom.exportCsvBtn.style.display = 'none';
 
@@ -401,9 +621,7 @@
     try {
       setProgress(0.05, 'Decoding image locally…');
       const img = await F.loadImageFromURL(url);
-      if (typeof img.decode === 'function') {
-        try { await img.decode(); } catch (_) { /* ignore decode fallback */ }
-      }
+      if (typeof img.decode === 'function') { try { await img.decode(); } catch (_) {} }
       const work = F.createWorkingCanvas(img, img.naturalWidth, img.naturalHeight, 960);
       state.sourceCanvas = work.canvas;
       state.activeCanvas = work.canvas;
@@ -424,7 +642,13 @@
       renderVerdict(verdict, 'DIRECT VERDICT', `${file.name} • ${work.naturalWidth}×${work.naturalHeight} px • ${F.formatBytes(file.size)}`);
       renderViewport();
       renderForensics();
+      saveToHistory({
+        name: file.name, type: 'IMAGE', key: verdict.key, label: verdict.label,
+        confidence: verdict.confidence, time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        thumb: makeThumbDataUrl(work.canvas),
+      });
       setProgress(null);
+      dom.resultsWorkspace.scrollIntoView({ behavior: 'smooth', block: 'start' });
       showToast(`Verdict: ${verdict.label} (${verdict.confidence}%)`);
     } catch (err) {
       setProgress(null);
@@ -432,6 +656,7 @@
     } finally {
       URL.revokeObjectURL(url);
       state.busy = false;
+      dom.detectBtn.disabled = !state.pendingFile;
     }
   }
 
@@ -439,10 +664,11 @@
     state.busy = true;
     state.mode = 'video';
     state.fileName = file.name;
+    dom.detectBtn.disabled = true;
     showError('');
 
     const ready = await warmupModel();
-    if (!ready) { state.busy = false; return; }
+    if (!ready) { state.busy = false; dom.detectBtn.disabled = !state.pendingFile; return; }
 
     const url = URL.createObjectURL(file);
     const video = document.createElement('video');
@@ -471,7 +697,7 @@
 
       for (let i = 0; i < count; i++) {
         const t = Math.min(Math.max(0, duration * ((i + 0.5) / count)), Math.max(0, duration - 0.05));
-        setProgress(i / (count + 1), `Analyzing frame ${i + 1} of ${count} (${t.toFixed(2)}s)…`);
+        setProgress(i / (count + 1), `Analyzing video frame ${i + 1} of ${count}…`);
 
         await seekTo(t);
         const work = F.createWorkingCanvas(video, video.videoWidth, video.videoHeight, 768);
@@ -480,7 +706,6 @@
         const verdict = await AI.classifyCanvas(work.canvas, MODEL_MODE, null, forensics);
         forensics.verdict = verdict;
 
-        // Grab a short-delta (+0.25s) micro-pair on up to 3 frames for Temporal Video Model
         if (i % 2 === 0 && t + 0.25 < duration - 0.05 && microPairs.length < 3) {
           await seekTo(t + 0.25);
           const pairWork = F.createWorkingCanvas(video, video.videoWidth, video.videoHeight, 640);
@@ -494,7 +719,6 @@
         frames.push({ index: i + 1, timestamp: Number(t.toFixed(2)), canvas: work.canvas, thumbUrl: thumb.toDataURL('image/jpeg', 0.72), metrics: forensics, verdict });
       }
 
-      // Run Dedicated Temporal Video Model (MediaPipe 478 3D Landmarks + Inter-Frame Flicker)
       let temporal = null;
       if (window.DeepGuard.videoModel) {
         setProgress(0.92, 'Checking multi-face temporal consistency…');
@@ -508,27 +732,16 @@
       const ranked = frames.slice().sort((a, b) => (b.verdict.probs.deepfake + b.verdict.probs.ai) - (a.verdict.probs.deepfake + a.verdict.probs.ai));
       const topK = ranked.slice(0, Math.max(1, Math.ceil(frames.length / 2)));
 
-      let sumR = 0, sumD = 0, sumA = 0;
-      topK.forEach((f) => {
-        sumR += f.verdict.probs.real;
-        sumD += f.verdict.probs.deepfake;
-        sumA += f.verdict.probs.ai;
-      });
+      let sumD = 0, sumA = 0;
+      topK.forEach((f) => { sumD += f.verdict.probs.deepfake; sumA += f.verdict.probs.ai; });
       const kLen = topK.length;
       const frameFakeAvg = (sumD + sumA) / kLen / 100;
       const tFake = temporal ? temporal.temporalFakeProb : 0;
 
-      // If Temporal Video Model flags strong temporal morphing/flicker (>= 0.52),
-      // don't let compressed spatial frames drag it down below 50%.
-      const combinedFake = Math.min(
-        0.99,
-        temporal
-          ? (tFake >= 0.52 ? Math.max(frameFakeAvg, tFake) : Math.max(frameFakeAvg, 0.55 * frameFakeAvg + 0.45 * tFake))
-          : frameFakeAvg
-      );
+      const combinedFake = Math.min(0.99, temporal ? (tFake >= 0.52 ? Math.max(frameFakeAvg, tFake) : Math.max(frameFakeAvg, 0.55 * frameFakeAvg + 0.45 * tFake)) : frameFakeAvg);
       const pR = Math.round((1 - combinedFake) * 100);
       const totalFakePct = 100 - pR;
-      // If faces are present and temporal face/landmark anomalies triggered, favor DEEPFAKE
+
       const hasAnyFace = frames.some((f) => f.metrics && f.metrics.faces && f.metrics.faces.count > 0);
       let deepShare = (sumD + sumA) > 0 ? sumD / (sumD + sumA) : 0.5;
       if (hasAnyFace && temporal && (temporal.eyeAsymSwing >= 12 || temporal.geomVariance >= 0.08 || temporal.microFaceFlip > 0)) {
@@ -538,35 +751,27 @@
       const pA = Math.max(0, totalFakePct - pD);
 
       let key = 'real', label = 'REAL', confidence = pR;
-      let summary = `Across ${n} frames + 3D landmark tracking, ${counts.real} scored Real with consistent temporal geometry.`;
+      let summary = `Across ${n} frames and multi-face landmark tracking, ${counts.real} scored Real.`;
 
       const fakeFrames = counts.deepfake + counts.ai;
       if (fakeFrames >= Math.max(2, Math.ceil(n * 0.3)) || totalFakePct >= 46 || tFake >= 0.54) {
         if (pD >= pA) {
           key = 'deepfake'; label = 'DEEPFAKE'; confidence = Math.max(pD, totalFakePct);
-          summary = `Temporal & ViT video models flagged manipulation (${totalFakePct}% synthetic/manipulated across ${n} frames) — consistent with a deepfake video.`;
+          summary = `Flagged manipulation across ${n} frames (${totalFakePct}% synthetic/manipulated) — consistent with a deepfake video.`;
         } else {
           key = 'ai'; label = 'AI-GENERATED'; confidence = Math.max(pA, totalFakePct);
-          summary = `Temporal & ViT video models flagged synthetic generation (${totalFakePct}% synthetic across ${n} frames) — consistent with an AI-generated video.`;
+          summary = `Flagged synthetic generation across ${n} frames (${totalFakePct}% synthetic) — consistent with an AI-generated video.`;
         }
       }
 
       const details = [
-        { model: `Spatial ViT Avg (${n} frames)`, probs: { real: Math.round((1 - frameFakeAvg) * 100), deepfake: Math.round(sumD / kLen), ai: Math.round(sumA / kLen) }, note: `Frame votes — ${counts.real} Real · ${counts.deepfake} Deepfake · ${counts.ai} AI-Generated` },
+        { model: `Per-Frame Spatial Avg (${n} frames)`, probs: { real: Math.round((1 - frameFakeAvg) * 100), deepfake: Math.round(sumD / kLen), ai: Math.round(sumA / kLen) }, note: `Frame votes — ${counts.real} Real · ${counts.deepfake} Deepfake · ${counts.ai} AI-Generated` },
       ];
       if (temporal) {
-        details.push({
-          model: 'Temporal Video Model (478-pt 3D Landmarks)',
-          probs: { real: Math.round((1 - tFake) * 100), deepfake: Math.round(tFake * 50), ai: Math.round(tFake * 50) },
-          note: temporal.notes.join(' · '),
-        });
+        details.push({ model: 'Temporal Multi-Face Tracking', probs: { real: Math.round((1 - tFake) * 100), deepfake: Math.round(tFake * 50), ai: Math.round(tFake * 50) }, note: temporal.notes.join(' · ') });
       }
 
-      const overallVerdict = {
-        key, label, confidence, summary, probs: { real: pR, deepfake: pD, ai: pA },
-        engine: 'Dual-FP32 ViT + Temporal 3D Landmark Video Model', isNeural: true,
-        details,
-      };
+      const overallVerdict = { key, label, confidence, summary, probs: { real: pR, deepfake: pD, ai: pA }, engine: 'Local Multi-Face Video Engine', isNeural: true, details };
 
       state.videoResult = { duration: Number(duration.toFixed(2)), width: video.videoWidth, height: video.videoHeight, frames, counts, overallVerdict };
       state.activeVerdict = overallVerdict;
@@ -577,7 +782,13 @@
       renderVerdict(overallVerdict, `OVERALL VIDEO VERDICT (${n} FRAMES)`, `${file.name} • ${video.videoWidth}×${video.videoHeight} px • ${duration.toFixed(1)}s`);
       dom.videoSummary.textContent = `${counts.real} Real · ${counts.deepfake} Deepfake · ${counts.ai} AI-Generated — click any frame to inspect its X-ray.`;
       selectVideoFrame(0);
+      saveToHistory({
+        name: file.name, type: 'VIDEO', key, label, confidence,
+        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        thumb: frames[0] ? frames[0].thumbUrl : '',
+      });
       setProgress(null);
+      dom.resultsWorkspace.scrollIntoView({ behavior: 'smooth', block: 'start' });
       showToast(`Video verdict: ${label} (${confidence}%)`);
     } catch (err) {
       setProgress(null);
@@ -585,6 +796,7 @@
     } finally {
       URL.revokeObjectURL(url);
       state.busy = false;
+      dom.detectBtn.disabled = !state.pendingFile;
     }
   }
 
@@ -614,12 +826,7 @@
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'frame-thumb' + (idx === state.selectedFrameIdx ? ' active' : '');
-      btn.innerHTML = `
-        <img src="${f.thumbUrl}" alt="Frame ${f.index}" />
-        <div class="frame-thumb-meta">
-          <strong>F${f.index}</strong>
-          <span class="v-pill ${v.key}">${v.key === 'ai' ? 'AI' : v.key}</span>
-        </div>`;
+      btn.innerHTML = `<img src="${f.thumbUrl}" alt="Frame ${f.index}" /><div class="frame-thumb-meta"><strong>F${f.index}</strong><span class="v-pill ${v.key}">${v.key === 'ai' ? 'AI' : v.key}</span></div>`;
       btn.addEventListener('click', () => selectVideoFrame(idx));
       dom.videoFilmstrip.appendChild(btn);
     });
@@ -677,55 +884,27 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  function exportXray() {
-    if (!state.activeForensics) return;
-    const c = state.viewMode === 'raw' ? state.activeForensics.ela.rawCanvas : state.activeForensics.ela.heatCanvas;
-    c.toBlob((b) => { if (b) downloadBlob(b, `deepguard_xray_${(state.fileName || 'media').replace(/\.[^.]+$/, '')}.png`); }, 'image/png');
-  }
-
-  function exportJson() {
-    if (!state.activeVerdict) return;
-    const payload = {
-      tool: 'DeepGuard AI',
-      generatedAt: new Date().toISOString(),
-      file: state.meta,
-      verdict: state.activeVerdict,
-      pixelForensics: state.activeForensics ? {
-        sharpness: state.activeForensics.sharpness.variance,
-        jpegBlockRatio: state.activeForensics.blocks.ratio,
-        elaAnomalyRatio: state.activeForensics.ela.anomalyRatio,
-        elaPeakZone: state.activeForensics.ela.peakZone.label,
-      } : null,
-      frames: state.videoResult ? state.videoResult.frames.map((f) => ({
-        frame: f.index, timestamp: f.timestamp, verdict: f.verdict.label, confidence: f.verdict.confidence, probs: f.verdict.probs,
-      })) : null,
-    };
-    downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), `deepguard_verdict_${(state.fileName || 'media').replace(/\.[^.]+$/, '')}.json`);
-    showToast('Exported JSON verdict report.');
-  }
-
-  function exportCsv() {
-    if (!state.videoResult) return;
-    const rows = [['Frame', 'Time_Sec', 'Verdict', 'Confidence_Pct', 'Real_Pct', 'Deepfake_Pct', 'AI_Pct', 'Sharpness'].join(',')];
-    state.videoResult.frames.forEach((f) => {
-      const v = f.verdict;
-      rows.push([f.index, f.timestamp, v.label, v.confidence, v.probs.real, v.probs.deepfake, v.probs.ai, f.metrics.sharpness.variance].join(','));
-    });
-    downloadBlob(new Blob([rows.join('\n')], { type: 'text/csv' }), `deepguard_frames_${(state.fileName || 'video').replace(/\.[^.]+$/, '')}.csv`);
-    showToast('Exported video CSV.');
-  }
-
   function bindEvents() {
-    dom.retryModelBtn.addEventListener('click', async () => {
-      await warmupModel();
-      if (state.lastFile) handleFile(state.lastFile);
-    });
+    dom.mobileMenuBtn.addEventListener('click', () => dom.mainNav.classList.toggle('open'));
+    document.querySelectorAll('.nav-link').forEach((l) => l.addEventListener('click', () => dom.mainNav.classList.remove('open')));
+
+    dom.modeImageBtn.addEventListener('click', () => setMediaMode('image'));
+    dom.modeVideoBtn.addEventListener('click', () => setMediaMode('video'));
 
     dom.dropzone.addEventListener('click', () => dom.fileInput.click());
-    dom.fileInput.addEventListener('change', (e) => { if (e.target.files[0]) handleFile(e.target.files[0]); e.target.value = ''; });
+    dom.fileInput.addEventListener('change', (e) => { if (e.target.files[0]) stageSelectedFile(e.target.files[0]); e.target.value = ''; });
     ['dragenter', 'dragover'].forEach((ev) => dom.dropzone.addEventListener(ev, (e) => { e.preventDefault(); dom.dropzone.classList.add('drag-over'); }));
     ['dragleave', 'drop'].forEach((ev) => dom.dropzone.addEventListener(ev, (e) => { e.preventDefault(); dom.dropzone.classList.remove('drag-over'); }));
-    dom.dropzone.addEventListener('drop', (e) => { if (e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]); });
+    dom.dropzone.addEventListener('drop', (e) => { if (e.dataTransfer.files[0]) stageSelectedFile(e.dataTransfer.files[0]); });
+
+    dom.clearFileBtn.addEventListener('click', clearPendingFile);
+    dom.detectBtn.addEventListener('click', () => {
+      if (state.pendingFile) runDetectionOnFile(state.pendingFile);
+    });
+    dom.retryModelBtn.addEventListener('click', async () => {
+      await warmupModel();
+      if (state.pendingFile) runDetectionOnFile(state.pendingFile);
+    });
 
     document.querySelectorAll('[data-view-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -758,7 +937,7 @@
 
     dom.videoFrameCount.addEventListener('change', () => {
       state.maxVideoFrames = Number(dom.videoFrameCount.value);
-      if (state.lastFile && state.mode === 'video') handleFile(state.lastFile);
+      if (state.lastFile && state.mode === 'video') runDetectionOnFile(state.lastFile);
     });
     document.querySelectorAll('#videoTable th[data-sort]').forEach((th) => {
       th.addEventListener('click', () => {
@@ -769,80 +948,47 @@
       });
     });
 
-    dom.downloadXrayBtn.addEventListener('click', exportXray);
-    dom.exportJsonBtn.addEventListener('click', exportJson);
-    dom.exportCsvBtn.addEventListener('click', exportCsv);
-    dom.printBtn.addEventListener('click', () => window.print());
-    dom.newFileBtn.addEventListener('click', () => dom.fileInput.click());
-
-    // Restored Research Chart, References, Checklist & Evidence Log
-    document.querySelectorAll('[data-paper-tab]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        document.querySelectorAll('[data-paper-tab]').forEach((b) => b.classList.remove('active'));
-        btn.classList.add('active');
-        state.paperChartMode = btn.dataset.paperTab;
-        renderPaperChart();
+    dom.downloadXrayBtn.addEventListener('click', () => {
+      if (!state.activeForensics) return;
+      const c = state.viewMode === 'raw' ? state.activeForensics.ela.rawCanvas : state.activeForensics.ela.heatCanvas;
+      c.toBlob((b) => { if (b) downloadBlob(b, `deepguard_xray_${(state.fileName || 'media').replace(/\.[^.]+$/, '')}.png`); }, 'image/png');
+    });
+    dom.exportJsonBtn.addEventListener('click', () => {
+      if (!state.activeVerdict) return;
+      const payload = { tool: 'DeepGuard AI', generatedAt: new Date().toISOString(), file: state.meta, verdict: state.activeVerdict };
+      downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), `deepguard_report_${(state.fileName || 'media').replace(/\.[^.]+$/, '')}.json`);
+      showToast('Exported JSON report.');
+    });
+    dom.exportCsvBtn.addEventListener('click', () => {
+      if (!state.videoResult) return;
+      const rows = [['Frame', 'Time_Sec', 'Verdict', 'Confidence_Pct', 'Real_Pct', 'Deepfake_Pct', 'AI_Pct', 'Sharpness'].join(',')];
+      state.videoResult.frames.forEach((f) => {
+        const v = f.verdict;
+        rows.push([f.index, f.timestamp, v.label, v.confidence, v.probs.real, v.probs.deepfake, v.probs.ai, f.metrics.sharpness.variance].join(','));
       });
+      downloadBlob(new Blob([rows.join('\n')], { type: 'text/csv' }), `deepguard_frames_${(state.fileName || 'video').replace(/\.[^.]+$/, '')}.csv`);
+      showToast('Exported video CSV.');
+    });
+    dom.printBtn.addEventListener('click', () => window.print());
+    dom.newFileBtn.addEventListener('click', () => {
+      clearPendingFile();
+      dom.resultsWorkspace.classList.remove('active');
+      document.getElementById('detector').scrollIntoView({ behavior: 'smooth' });
     });
 
-    if (dom.refsToggle) {
-      dom.refsToggle.addEventListener('click', () => {
-        const open = dom.refsList.classList.toggle('open');
-        dom.refsToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-        dom.refsToggle.querySelector('.refs-arrow').textContent = open ? 'Hide' : 'Show all 9';
-      });
-    }
-
-    const boxes = Array.from(document.querySelectorAll('.verify-check'));
-    const updateChecklist = () => {
-      const done = boxes.filter((b) => b.checked).length;
-      const pct = Math.round((done / Math.max(1, boxes.length)) * 100);
-      dom.checklistProgressFill.style.width = pct + '%';
-      dom.checklistProgressText.textContent = `${done}/${boxes.length} checks completed`;
-      boxes.forEach((b) => b.closest('.check-item').classList.toggle('checked', b.checked));
-    };
-    boxes.forEach((b) => b.addEventListener('change', updateChecklist));
-    if (dom.resetChecklistBtn) {
-      dom.resetChecklistBtn.addEventListener('click', () => {
-        boxes.forEach((b) => { b.checked = false; });
-        updateChecklist();
-      });
-    }
-    updateChecklist();
-
-    if (dom.copyEvidenceBtn) {
-      dom.copyEvidenceBtn.addEventListener('click', async () => {
-        const record = [
-          'DEEPGUARD AI — SUSPECTED DEEPFAKE EVIDENCE LOG',
-          `Recorded: ${new Date().toLocaleString()}`,
-          `Platform: ${dom.evPlatform.value.trim() || '[Not specified]'}`,
-          `Account / Sender: ${dom.evAccount.value.trim() || '[Not specified]'}`,
-          `Original Link / URL: ${dom.evLink.value.trim() || '[Not specified]'}`,
-          `Notes / Screenshots Saved: ${dom.evNotes.value.trim() || '[Add screenshot filenames & context]'}`,
-        ].join('\n');
-        try {
-          await navigator.clipboard.writeText(record);
-          showToast('Evidence log copied to clipboard.');
-        } catch (_) {
-          showToast('Copy failed — please copy manually.');
-        }
-      });
-    }
-  }
-
-  function renderPaperChart() {
-    if (!dom.paperChartBox) return;
-    Charts.renderPaperChart(dom.paperChartBox, state.paperChartMode, dom.chartTooltip);
-    dom.paperChartNote.textContent = state.paperChartMode === 'blocks'
-      ? 'Exact paper finding (Sec. 4): block-pattern ratio rose from 1.00 on the original photo to 2.47 after very strong JPEG compression, with the face unchanged.'
-      : 'Exact paper finding (Fig. 1): blurring an unchanged photo dropped sharpness from 860.6 to 10.9; resizing half-size & enlarging dropped it to 113.9. One face was detected in all five copies.';
+    dom.clearHistoryBtn.addEventListener('click', () => {
+      localStorage.removeItem(historyKey());
+      renderHistory();
+      showToast('Detection history cleared.');
+    });
   }
 
   document.addEventListener('DOMContentLoaded', () => {
     cacheDom();
+    initTheme();
+    initScrollAnimations();
+    initAuth();
     bindEvents();
-    renderExampleIllustrations();
-    renderPaperChart();
     warmupModel();
   });
 })();
