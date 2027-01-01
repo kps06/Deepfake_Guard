@@ -375,6 +375,7 @@
     if (isImageFile && state.mediaMode !== 'image') setMediaMode('image');
 
     clearPendingFile();
+    dom.resultsWorkspace.classList.remove('active');
     state.pendingFile = file;
     const url = URL.createObjectURL(file);
     state.pendingUrl = url;
